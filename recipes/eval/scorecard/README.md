@@ -26,7 +26,9 @@ scorecard/
   cfg/regions/standard.yaml     the regional splits every campaign shares
   run_scorecard.py        predownload -> infer (scores online) -> score/prune
   export_scores.py        scores.zarr -> exports/eval_scores_<model>*.json
+  cfg/stations/ghcnh_2025.csv   the stations of the observation campaigns
   utils/baselines.py      persistence and climatology baselines (prognostic models)
+  utils/observations.py   station truth: station list, hourly store, point grid
   utils/sources.py        source adapters: StormCast grid, ERA5T (see below)
   models/<model>/outputs/ run data: stats.zarr + scores.zarr (not tracked)
   data/                   shared ERA5 stores (not tracked)
@@ -240,6 +242,67 @@ export XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_PYTHON_CLIENT_ALLOCATOR=platform
 python run_scorecard.py wn2_healda_2025_scorecard infer score \
   -- ++model.forecast.package_path=<local WeatherNext 2 package>
 ```
+
+## Station observations
+
+A campaign can score its forecast against weather station reports
+instead of ERA5. `utils/observations.py` builds that truth from the GHCN
+hourly archive of NOAA, through `earth2studio.data.GHCNHourly`:
+
+1. The `stations` command starts from the stations with a WMO
+   identifier. It keeps those that reported 2 m temperature at 90% or
+   more of the year's 00, 06, 12 and 18 UTC hours, one per 0.25° cell.
+   Stations with more than 1% of their wind reports above 30 m/s stay
+   out. The 2025 list is `cfg/stations/ghcnh_2025.csv`.
+2. The `store` command keeps each station's report nearest every full
+   hour, within 30 minutes, and drops reports outside the physical
+   bounds. It writes the hourly values on the stations' point grid as a
+   zarr store. `GHCNHourly` does not read the quality codes of the
+   archive, so these bounds are the only quality control.
+
+The campaign interpolates its forecast onto the stations with
+`output.regrid` and reads the store back as its truth. Every report
+weighs the same, and the standard regions select the stations inside
+their boxes:
+
+```yaml
+output:
+    regrid:
+        grid:
+            _target_: scorecard.utils.observations.station_grid
+            path: cfg/stations/ghcnh_2025.csv
+        method: bilinear
+scoring:
+    lat_weights: false
+    nan_policy: mask     # a station without a report leaves that step
+verification_source:
+    _target_: scorecard.utils.observations.StationObservations
+    store_path: <store>
+```
+
+`wn2_obs_2025_scorecard` scores WeatherNext 2 this way, with the 48
+initial conditions and 64 members of `wn2_2025_scorecard`, on 2 m
+temperature and 10 m wind. Its export, `wn2_obs`, joins the WeatherNext
+2 page under the plot's Verification selector. From the recipe root,
+with `EARTH2STUDIO_CACHE` on a disk with room for the station files:
+
+```bash
+python -m scorecard.utils.observations stations --year 2025 \
+  --out scorecard/cfg/stations/ghcnh_2025.csv --work <dir>
+python -m scorecard.utils.observations store \
+  --stations scorecard/cfg/stations/ghcnh_2025.csv \
+  --start 2025-01-01T00:00 --end 2026-01-06T00:00 \
+  --out <dir>/ghcnh_2025.zarr --work <dir>
+cd scorecard
+SCORECARD_OBS=<dir> python run_scorecard.py wn2_obs_2025_scorecard infer score \
+  -- ++model.package_path=<local WeatherNext 2 package>
+python export_scores.py wn2_obs \
+  --run models/wn2_obs/outputs/wn2_obs_2025_scorecard
+```
+
+The exports add Bias and leave out Spread / Skill: the ensemble-mean
+error against a station includes observation and representativeness
+error that the spread does not.
 
 ## Off-grid models and baselines
 

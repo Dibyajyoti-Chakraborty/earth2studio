@@ -146,6 +146,9 @@ output:
     #     grid: latlon-0.25deg          # registered name, or {lat: {start, stop, num}, lon: {...}}
     #     method: nearest               # any registered regridder method
     #     options: {max_dist_km: auto}  # keyword arguments of the regridder
+    # grid may also be a node whose _target_ returns a grid definition, such
+    # as the point grid of a station list (scorecard/utils/observations.py),
+    # with method: bilinear to interpolate the forecast to the stations.
     regrid: null
     # Store each stream reduced over fixed windows of lead time, one field per
     # window labelled by its end, e.g. weekly means of a daily rollout.  The

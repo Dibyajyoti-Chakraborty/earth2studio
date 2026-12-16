@@ -52,6 +52,18 @@ initializations:
     standalone: true
     description: >-
       a separate 2026 scorecard, started from and scored against IFS analyses.
+# verifications: other truths. A run scored against one exports as
+#         eval_scores_<model>[_<init>]_<key>*.json beside the run scored
+#         against its analysis; the plot offers both through a Verification
+#         selector, and the page lists the `description` in a Verification
+#         section ahead of the plot. docs/scorecard/methodology.md holds the
+#         details. A plain string is the label alone.
+verifications:
+  obs:
+    label: Station observations
+    description: >-
+      2 m temperature and 10 m wind reports of weather stations in the GHCN
+      hourly archive, with the forecast interpolated to each station.
 labels:
   fcn3: FCN3
   aurora: Aurora
@@ -76,6 +88,7 @@ data_sources:
   IFS: IFS analyses (ECMWF open data)
   ARCO_ERA5T: ERA5T (ARCO)
   IFS+ARCO_ERA5T: IFS analyses (ECMWF open data), filled from ERA5T
+  StationObservations: GHCN hourly station reports
 metrics:
   lower_is_better: [rmse, mae, lsd, ensemble_mean_mse, crps, ensemble_variance]
 ---

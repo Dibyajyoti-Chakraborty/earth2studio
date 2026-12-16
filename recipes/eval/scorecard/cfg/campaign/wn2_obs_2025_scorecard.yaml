@@ -1,0 +1,154 @@
+# @package _global_
+# SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ---------------------------------------------------------------------------
+# WeatherNext 2 — 14-day scorecard against station observations, 2025.
+#
+# The model, the 48 initial conditions and the 64-member ensemble of
+# wn2_2025_scorecard, started from ARCO ERA5. The truth is GHCNh station
+# reports instead of ERA5: 2 m temperature and 10 m wind at the stations of
+# cfg/stations/ghcnh_2025.csv.
+#
+# Details:
+#   * every forecast field is interpolated bilinearly onto the stations
+#     (output.regrid with the stations' point grid), with no height correction
+#   * truth: each station's report nearest the valid time, within 30
+#     minutes, from the store that utils/observations.py builds; a station
+#     without one drops out of that step (nan_policy: mask)
+#   * every report weighs the same (lat_weights: false)
+#   * the standard regions select the stations inside their boxes
+#   * scored online: stats.zarr and scores.zarr are the only artifacts
+#
+# Build the truth store once (see utils/observations.py), then run:
+#   python run_scorecard.py wn2_obs_2025_scorecard infer score
+# ---------------------------------------------------------------------------
+
+defaults:
+    - /regions/standard
+    - override /model: null   # self-contained: the model is defined right here
+
+model:
+    architecture: earth2studio.models.px.WeatherNext2
+    # Four checkpoints x 16 members, as in wn2_2025_scorecard.
+    load_args_by_member:
+        checkpoint_member: [1, 2, 3, 4]
+
+project: wn2_obs
+run_id: 2025_scorecard
+
+start_times:
+    - "2025-01-01 00:00:00"
+    - "2025-01-08 06:00:00"
+    - "2025-01-15 12:00:00"
+    - "2025-01-22 18:00:00"
+    - "2025-02-01 00:00:00"
+    - "2025-02-08 06:00:00"
+    - "2025-02-15 12:00:00"
+    - "2025-02-22 18:00:00"
+    - "2025-03-01 00:00:00"
+    - "2025-03-08 06:00:00"
+    - "2025-03-15 12:00:00"
+    - "2025-03-22 18:00:00"
+    - "2025-04-01 00:00:00"
+    - "2025-04-08 06:00:00"
+    - "2025-04-15 12:00:00"
+    - "2025-04-22 18:00:00"
+    - "2025-05-01 00:00:00"
+    - "2025-05-08 06:00:00"
+    - "2025-05-15 12:00:00"
+    - "2025-05-22 18:00:00"
+    - "2025-06-01 00:00:00"
+    - "2025-06-08 06:00:00"
+    - "2025-06-15 12:00:00"
+    - "2025-06-22 18:00:00"
+    - "2025-07-01 00:00:00"
+    - "2025-07-08 06:00:00"
+    - "2025-07-15 12:00:00"
+    - "2025-07-22 18:00:00"
+    - "2025-08-01 00:00:00"
+    - "2025-08-08 06:00:00"
+    - "2025-08-15 12:00:00"
+    - "2025-08-22 18:00:00"
+    - "2025-09-01 00:00:00"
+    - "2025-09-08 06:00:00"
+    - "2025-09-15 12:00:00"
+    - "2025-09-22 18:00:00"
+    - "2025-10-01 00:00:00"
+    - "2025-10-08 06:00:00"
+    - "2025-10-15 12:00:00"
+    - "2025-10-22 18:00:00"
+    - "2025-11-01 00:00:00"
+    - "2025-11-08 06:00:00"
+    - "2025-11-15 12:00:00"
+    - "2025-11-22 18:00:00"
+    - "2025-12-01 00:00:00"
+    - "2025-12-08 06:00:00"
+    - "2025-12-15 12:00:00"
+    - "2025-12-22 18:00:00"
+
+nsteps: 56
+ensemble_size: 64
+random_seed: 42
+resume: true
+perturbation: null   # stochastic model: every member draws its own noise
+require_predownload: false
+
+data_source:
+    _target_: earth2studio.data.ARCO_ERA5
+    cache: false
+    verbose: false
+
+output:
+    path: ${oc.env:SCORECARD_OUT,/code/earth2studio_eval/recipes/eval/scorecard/models/wn2_obs/outputs}/${project}_${run_id}
+    retain: none
+    thread_writers: 4
+    chunks:
+        time: 1
+        lead_time: 1
+    # The forecast lands on the stations before scoring.
+    regrid:
+        grid:
+            _target_: scorecard.utils.observations.station_grid
+            path: cfg/stations/ghcnh_2025.csv
+        method: bilinear
+    # The model outputs GHCNh reports: WeatherNext 2 has no dewpoint, and mean
+    # sea-level pressure is left out of this scorecard.
+    variables:
+        - t2m
+        - u10m
+        - v10m
+
+scoring:
+    mode: online
+    variables: ${output.variables}
+    lat_weights: false
+    # A station without a report near the valid time leaves that step.
+    nan_policy: mask
+    online:
+        members_per_rank: 1
+        mae: true
+        lsd: false   # spectral, meaningless on scattered stations
+        nccl_timeout_s: 7200
+    resume: true
+
+verification_source:
+    _target_: scorecard.utils.observations.StationObservations
+    store_path: ${oc.env:SCORECARD_OBS,/code/earth2studio_eval/recipes/eval/scorecard/data/obs}/ghcnh_2025.zarr
+
+predownload:
+    verification:
+        enabled: false   # bring-your-own above
+runner: forecast

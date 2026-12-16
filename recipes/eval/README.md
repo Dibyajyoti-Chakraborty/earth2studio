@@ -801,7 +801,10 @@ scored as their union. A box maps spatial dimension names to
 with their own dimension names, for example HRRR `y`/`x` coordinates.
 Dimensions left out of a box cover their full extent. Longitudes may
 be negative, meaning degrees west, and wrap the dateline where min
-exceeds max.
+exceeds max. On a point grid, such as a station list that
+`output.regrid` interpolates the forecast onto, the `lat` and `lon` of
+a box select the points by their own coordinates. Only the online
+path supports point grids so far.
 
 The offline path applies regions at `score.py` time against the retained
 `forecast.zarr`, so re-scoring with new regions or metrics needs no new

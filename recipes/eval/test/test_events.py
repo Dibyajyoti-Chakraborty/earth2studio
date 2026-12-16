@@ -34,10 +34,13 @@ import xarray as xr
 from omegaconf import OmegaConf
 from src.campaign import event_initial_times, initial_times
 from src.regions import (
+    build_spatial_weights,
     event_region_name,
     events_from_attrs,
     events_to_attrs,
+    grid_points,
     parse_events,
+    region_masks,
     scoring_regions,
 )
 from src.scoring import instantiate_metrics
@@ -222,6 +225,64 @@ EXPECTED_ICS = [
         "2025-01-25T00:00:00",
     )
 ]
+
+
+class TestPointRegions:
+    """Region boxes on a point grid select stations by their own lat/lon."""
+
+    POINTS = {
+        "lat": np.array([50.0, -10.0, 70.0]),
+        "lon": np.array([-5.0, 100.0, 170.0]),
+    }
+    SPATIAL = {"x": np.arange(3)}
+
+    def test_boxes_select_points_by_their_coordinates(self):
+        masks = region_masks(
+            self.SPATIAL,
+            {
+                "global": None,
+                "europe": [{"lat": [35, 75], "lon": [-12.5, 42.5]}],
+                "pacific": [{"lon": [145, -130]}],
+                "north": [{"lat": [20, 90]}],
+            },
+            points=self.POINTS,
+        )
+        assert masks["global"].tolist() == [1.0, 1.0, 1.0]
+        assert masks["europe"].tolist() == [1.0, 0.0, 0.0]
+        assert masks["pacific"].tolist() == [0.0, 0.0, 1.0]
+        assert masks["north"].tolist() == [1.0, 0.0, 1.0]
+
+    def test_boxes_need_the_point_coordinates(self):
+        with pytest.raises(ValueError, match="not spatial dimensions"):
+            region_masks(self.SPATIAL, {"north": [{"lat": [20, 90]}]})
+
+    def test_point_coordinates_must_match_the_grid(self):
+        with pytest.raises(ValueError, match="3 points"):
+            region_masks(
+                self.SPATIAL,
+                {"north": [{"lat": [20, 90]}]},
+                points={"lat": np.zeros(2), "lon": np.zeros(2)},
+            )
+
+    def test_weights_are_uniform_or_cosine_per_point(self):
+        uniform = build_spatial_weights(
+            self.SPATIAL,
+            False,
+            regions={"global": None, "north": [{"lat": [20, 90]}]},
+            points=self.POINTS,
+        )
+        assert uniform.tolist() == [[1.0, 1.0, 1.0], [1.0, 0.0, 1.0]]
+        cosine = build_spatial_weights(self.SPATIAL, True, points=self.POINTS)
+        expected = np.cos(np.radians(self.POINTS["lat"]))
+        np.testing.assert_allclose(cosine.numpy(), expected / expected.mean())
+
+    def test_grid_points(self):
+        from earth2studio.grids import LatLonGrid, PointGrid
+
+        points = grid_points(PointGrid(self.POINTS["lat"], self.POINTS["lon"] % 360))
+        np.testing.assert_allclose(points["lat"], self.POINTS["lat"])
+        np.testing.assert_allclose(points["lon"], self.POINTS["lon"] % 360)
+        assert grid_points(LatLonGrid(SMALL_LAT, SMALL_LON)) is None
 
 
 class TestEventInitialTimes:
@@ -686,3 +747,50 @@ class TestSubHourlyEvents:
             parse_events(
                 {"storm": _event(ics={"step_hours": bad, "lookback_hours": 1})}
             )
+
+
+def _write_ensemble_scores(run: Path, truth: str) -> None:
+    """Ensemble scores with bias, stamped with the label of their truth."""
+    n_t, n_l = len(IC_TIMES), len(LEADS)
+    ones = np.ones((n_t, n_l))
+    ds = xr.Dataset(
+        {
+            "mse__t2m": (("time", "ensemble", "lead_time"), np.stack([ones, ones], 1)),
+            "ensemble_mean_mse__t2m": (("time", "lead_time"), 4.0 * ones),
+            "ensemble_variance__t2m": (("time", "lead_time"), ones),
+            "bias__t2m": (("time", "lead_time"), -0.5 * ones),
+        },
+        coords={"time": IC_TIMES, "ensemble": np.arange(2), "lead_time": LEADS},
+        attrs={
+            "sources": {
+                "ic_source": "ARCO_ERA5",
+                "verification_source": truth,
+                "lat_weights": False,
+            }
+        },
+    )
+    run.mkdir(parents=True, exist_ok=True)
+    ds.to_zarr(run / "scores.zarr", mode="w", consolidated=True)
+
+
+class TestExportObservations:
+    def test_station_truth_exports_bias_without_spread_skill(
+        self, export_mod, tmp_path
+    ):
+        run = tmp_path / "toy_obs_2025_scorecard"
+        _write_ensemble_scores(run, "StationObservations")
+        doc, _ = export_mod.export("toy_obs", run)
+        assert doc["verification_source"] == "StationObservations"
+        assert doc["metrics"]["bias"]["label"] == "Bias"
+        assert doc["metrics"]["bias"]["values"]["t2m"] == pytest.approx([-0.5] * 4)
+        assert "spread_skill" not in doc["metrics"]
+        assert "ensemble_variance" in doc["metrics"]
+
+    def test_analysis_truth_keeps_spread_skill(self, export_mod, tmp_path):
+        run = tmp_path / "toy_2025_scorecard"
+        _write_ensemble_scores(run, "ARCO_ERA5")
+        doc, _ = export_mod.export("toy", run)
+        assert doc["metrics"]["spread_skill"]["values"]["t2m"] == pytest.approx(
+            [0.5] * 4
+        )
+        assert "bias" in doc["metrics"]

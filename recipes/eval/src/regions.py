@@ -25,6 +25,10 @@ extent.  A region may also be ``null`` (the whole grid) or a LIST of
 boxes scored as their union (e.g. the extra-tropics as both
 ``|lat| >= 20`` bands).
 
+On a point grid, such as a list of stations along one ``x`` dimension, the
+box keys ``lat`` and ``lon`` select points by their own coordinates
+(:func:`grid_points`).
+
 Two special cases apply to geographic dimension names:
 
 * ``lon`` compares on the [0, 360) circle — negative bounds mean degrees
@@ -98,6 +102,27 @@ def spatial_axes(spatial_coords: SpatialCoords) -> OrderedDict[str, np.ndarray]:
 def spatial_dims(spatial_coords: SpatialCoords) -> list[str]:
     """Return the spatial dimension names of a coordinate system or signature."""
     return list(spatial_axes(spatial_coords))
+
+
+def grid_points(grid: Any) -> dict[str, np.ndarray] | None:
+    """Latitude and longitude of each point of a point grid, else None.
+
+    Parameters
+    ----------
+    grid : GridDefinition
+        The scored grid.
+
+    Returns
+    -------
+    dict[str, np.ndarray] | None
+        ``lat`` and ``lon`` along the grid's one dimension when its topology
+        is ``points``, for :func:`region_masks` and
+        :func:`build_spatial_weights`.
+    """
+    if getattr(grid, "topology", None) != "points":
+        return None
+    coords = grid.coords()
+    return {key: np.asarray(coords[key].values) for key in ("lat", "lon")}
 
 
 def parse_regions(value: Any) -> dict[str, list[dict] | None] | None:
@@ -175,6 +200,7 @@ def parse_regions(value: Any) -> dict[str, list[dict] | None] | None:
 def region_masks(
     spatial_coords: SpatialCoords,
     regions: dict[str, list[dict] | None],
+    points: Mapping[str, Any] | None = None,
 ) -> OrderedDict[str, torch.Tensor]:
     """Compute each region's {0, 1} mask on the scored grid.
 
@@ -185,6 +211,10 @@ def region_masks(
         a coordinate signature carrying the grid (see :func:`spatial_axes`).
     regions : dict[str, list[dict] | None]
         Parsed ``scoring.regions`` (see :func:`parse_regions`).
+    points : Mapping[str, Any] | None, optional
+        Coordinates of each point of a grid with one spatial dimension, such
+        as ``lat`` and ``lon`` of a station list (:func:`grid_points`). Box
+        keys naming them select points by those values, by default None
 
     Returns
     -------
@@ -202,9 +232,24 @@ def region_masks(
     dims = list(grid)
     full_shape = [len(grid[d]) for d in dims]
     axes = {d: torch.tensor(grid[d], dtype=torch.float64) for d in dims}
+    # Per-point coordinates stand in for axes of the single spatial dimension.
+    along = {}
+    if points:
+        if len(dims) != 1:
+            raise ValueError(
+                f"Point coordinates need a grid with one spatial dimension; got {dims}."
+            )
+        for key, values in points.items():
+            values = torch.as_tensor(np.asarray(values, dtype=np.float64))
+            if values.shape != (full_shape[0],):
+                raise ValueError(
+                    f"Point coordinate '{key}' has shape {tuple(values.shape)}; "
+                    f"the grid has {full_shape[0]} points."
+                )
+            along[str(key)] = values
 
     def _box_mask(name: str, spec: dict) -> torch.Tensor:
-        unknown = sorted(set(spec) - set(dims))
+        unknown = sorted(set(spec) - set(dims) - set(along))
         if unknown:
             raise ValueError(
                 f"Region '{name}' uses dimensions {unknown} that are not "
@@ -212,7 +257,7 @@ def region_masks(
             )
         mask = torch.ones(full_shape, dtype=torch.float64)
         for key, (lo, hi) in spec.items():
-            vals = axes[key]
+            vals = axes[key] if key in axes else along[key]
             if key == "lon":
                 # Longitudes compare on [0, 360); a box whose normalized
                 # min exceeds its max wraps across the dateline/meridian,
@@ -230,7 +275,7 @@ def region_masks(
             else:
                 axis_mask = (vals >= lo) & (vals <= hi)
             view = [1] * len(dims)
-            view[dims.index(key)] = -1
+            view[dims.index(key) if key in axes else 0] = -1
             mask = mask * axis_mask.double().reshape(view)
         return mask
 
@@ -259,6 +304,7 @@ def build_spatial_weights(
     spatial_coords: SpatialCoords,
     lat_weights: bool,
     regions: dict[str, list[dict] | None] | None = None,
+    points: Mapping[str, Any] | None = None,
 ) -> torch.Tensor:
     """Build the spatial weight tensor for online reductions.
 
@@ -280,6 +326,10 @@ def build_spatial_weights(
         Whether to apply cosine-latitude weighting.
     regions : dict[str, list[dict] | None] | None
         Parsed ``scoring.regions`` (see :func:`parse_regions`).
+    points : Mapping[str, Any] | None, optional
+        Per-point coordinates of a point grid (:func:`grid_points`): its
+        ``lat`` carries the cosine weights and the region boxes select points
+        by these values, by default None
 
     Returns
     -------
@@ -295,6 +345,9 @@ def build_spatial_weights(
         w = lat_weight(torch.tensor(lat_vals, dtype=torch.float64))
         shape[dims.index("lat")] = len(lat_vals)
         base = w.reshape(shape)
+    elif lat_weights and points is not None and "lat" in points and len(dims) == 1:
+        w = lat_weight(torch.as_tensor(np.asarray(points["lat"], dtype=np.float64)))
+        base = w.reshape(-1)
     else:
         base = torch.ones(shape, dtype=torch.float64)
 
@@ -302,7 +355,7 @@ def build_spatial_weights(
         return base
 
     full_shape = [len(grid[d]) for d in dims]
-    masks = region_masks(grid, regions)
+    masks = region_masks(grid, regions, points=points)
     return torch.stack(
         [base.expand(full_shape) * mask for mask in masks.values()], dim=0
     )

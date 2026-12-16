@@ -36,6 +36,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 import xarray as xr
 import yaml
@@ -693,6 +694,13 @@ class TestCampaignConfigs:
         if name.startswith(("aurora", "fcn_")):
             assert cfg.output.regrid.grid == "latlon-0.25deg"
             assert cfg.output.regrid.method == "nearest"
+        elif "_obs_" in name:
+            # Station campaigns score on the stations' point grid.
+            assert (
+                cfg.output.regrid.grid._target_
+                == "scorecard.utils.observations.station_grid"
+            )
+            assert cfg.output.regrid.method == "bilinear"
         else:
             assert not cfg.output.get("regrid")
         if name.startswith("climatology"):
@@ -723,3 +731,190 @@ class TestCampaignConfigs:
                 "scorecard.utils.sources.stormcast_window"
             )
             assert "conditioning_data_source" not in (cfg.model.get("load_args") or {})
+
+
+# ---------------------------------------------------------------------------
+# Station observations (scorecard/utils/observations.py)
+# ---------------------------------------------------------------------------
+
+
+class TestStationObservations:
+    HOURS = np.array(
+        [
+            "2025-01-01T10:00",
+            "2025-01-01T11:00",
+            "2025-01-01T12:00",
+            "2025-01-01T13:00",
+        ],
+        dtype="datetime64[ns]",
+    )
+
+    def test_nearest_report_within_the_tolerance(self):
+        from scorecard.utils.observations import nearest_reports
+
+        times = np.array(
+            [
+                "2025-01-01T13:05",
+                "2025-01-01T10:00",
+                "2025-01-01T10:20",
+                "2025-01-01T11:40",
+            ],
+            dtype="datetime64[ns]",
+        )
+        values = np.array([4.0, 1.0, 2.0, 3.0])
+        out = nearest_reports(times, values, self.HOURS)
+        # 11:00 sits 40 minutes from both neighbours: beyond the tolerance.
+        np.testing.assert_array_equal(out, [1.0, np.nan, 3.0, 4.0])
+        assert out.dtype == np.float32
+
+    def test_nearest_report_prefers_the_earlier_of_a_tie_and_skips_nan(self):
+        from scorecard.utils.observations import nearest_reports
+
+        times = np.array(
+            ["2025-01-01T10:50", "2025-01-01T11:10", "2025-01-01T11:55"],
+            dtype="datetime64[ns]",
+        )
+        out = nearest_reports(times, np.array([1.0, 2.0, np.nan]), self.HOURS[1:2])
+        np.testing.assert_array_equal(out, [1.0])
+
+    def test_quality_control(self):
+        from scorecard.utils.observations import quality_control
+
+        values = np.array(
+            [
+                [[290.0, 3.0, 4.0], [400.0, 40.0, 40.0], [250.0, 1.0, np.nan]],
+            ],
+            dtype=np.float32,
+        )
+        quality_control(values)
+        np.testing.assert_array_equal(values[0, 0], [290.0, 3.0, 4.0])
+        assert np.isnan(values[0, 1]).all()  # too warm, wind 56.6 m/s
+        assert values[0, 2, 0] == 250.0 and np.isnan(values[0, 2, 1:]).all()
+
+    def test_hourly_values_from_a_long_frame(self):
+        from scorecard.utils.observations import VARIABLES, hourly_values
+
+        frame = pd.DataFrame(
+            {
+                "station": ["A", "A", "B", "B", "C"],
+                "time": np.array(
+                    [
+                        "2025-01-01T10:05",
+                        "2025-01-01T10:05",
+                        "2025-01-01T12:50",
+                        "2025-01-01T12:50",
+                        "2025-01-01T10:00",
+                    ],
+                    dtype="datetime64[ns]",
+                ),
+                "variable": ["t2m", "u10m", "t2m", "v10m", "t2m"],
+                "observation": [280.0, 2.0, 270.0, -1.0, 300.0],
+            }
+        )
+        out = hourly_values(frame, ["B", "A"], self.HOURS)
+        assert out.shape == (2, 4, len(VARIABLES))
+        np.testing.assert_array_equal(out[0, :, 0], [np.nan, np.nan, np.nan, 270.0])
+        np.testing.assert_array_equal(out[1, :, 0], [280.0, np.nan, np.nan, np.nan])
+        # quality_control drops a report that carries one wind component.
+        assert np.isnan(out[:, :, 1:]).all()
+
+    def test_availability_and_selection(self):
+        from scorecard.utils.observations import availability, select_stations
+
+        hours = np.arange(
+            np.datetime64("2025-01-01T00", "h"),
+            np.datetime64("2025-01-03T00", "h"),
+            np.timedelta64(1, "h"),
+        ).astype("datetime64[ns]")
+        values = np.full((4, hours.size, 3), np.nan, np.float32)
+        values[0, :, 0] = 280.0  # every hour
+        values[1, ::6, 0] = 281.0  # every synoptic hour, same 0.25 degree cell as 0
+        values[2, ::12, 0] = 282.0  # half the synoptic hours
+        values[3, :, :] = 1.0
+        share = availability(values, hours)
+        np.testing.assert_allclose(share[:, 0], [1.0, 1.0, 0.5, 1.0])
+        table = pd.DataFrame(
+            {
+                "station": ["S1", "S0", "S2", "S3"],
+                "lat": [10.01, 10.02, 20.0, -5.0],
+                "lon": [-0.1, -0.12, 30.0, 100.0],
+            }
+        )
+        kept = select_stations(table, share)
+        # S1 and S0 share a cell: the tie on availability keeps the lower ID.
+        assert kept["station"].tolist() == ["S0", "S3"]
+        assert kept["wind_availability"].tolist() == [0.0, 1.0]
+        # A station full of gross wind reports leaves before thinning, so its
+        # cell keeps the next one.
+        kept = select_stations(table, share, np.array([0.0, 0.5, 0.0, 0.0]))
+        assert kept["station"].tolist() == ["S1", "S3"]
+
+    def test_gross_wind_share(self):
+        from scorecard.utils.observations import gross_wind_share
+
+        values = np.full((2, 4, 3), np.nan, np.float32)
+        values[0, :, 1:] = [[3.0, 4.0], [30.0, 10.0], [1.0, 1.0], [np.nan, np.nan]]
+        np.testing.assert_allclose(gross_wind_share(values), [1 / 3, 0.0])
+
+    def test_store_round_trip_lands_on_the_station_grid(self, tmp_path):
+        from scorecard.utils.observations import (
+            StationObservations,
+            hourly_axis,
+            station_grid,
+            write_store,
+        )
+        from src.output import OutputRegridder, RegridSpec
+
+        from earth2studio.grids import infer_grid, same_geometry
+
+        stations = tmp_path / "stations.csv"
+        pd.DataFrame(
+            {
+                "station": ["S0", "S1"],
+                "wmo": ["01001", "01002"],
+                "lat": [60.12345, -33.5],
+                "lon": [-150.25, 18.75],
+                "elev": [10.0, 50.0],
+            }
+        ).to_csv(stations, index=False)
+        table = pd.read_csv(stations, dtype={"station": str, "wmo": str})
+        hours = hourly_axis("2025-01-01T00", "2025-01-01T05")
+        values = np.arange(2 * hours.size * 3, dtype=np.float32).reshape(2, -1, 3)
+        write_store(tmp_path / "obs.zarr", table, hours, values)
+
+        source = StationObservations(str(tmp_path / "obs.zarr"))
+        da = source(hours[[1, 3]], ["u10m", "t2m"])
+        assert da.dims == ("time", "variable", "x")
+        np.testing.assert_array_equal(
+            da.sel(variable="t2m").values, values[:, [1, 3], 0].T
+        )
+        grid = station_grid(stations)
+        assert same_geometry(infer_grid(da), grid)
+        np.testing.assert_allclose(grid.longitude, [209.75, 18.75])
+        # The scorer's regridder returns the truth unchanged.
+        assert OutputRegridder(RegridSpec(grid, "bilinear"))(da) is da
+
+    def test_store_needs_station_coordinates(self, tmp_path):
+        from scorecard.utils.observations import StationObservations
+
+        xr.Dataset(
+            {"t2m": (("time", "lat", "lon"), np.zeros((1, 2, 2)))},
+            coords={
+                "time": np.array(["2025-01-01"], dtype="datetime64[ns]"),
+                "lat": [1.0, 0.0],
+                "lon": [0.0, 1.0],
+            },
+        ).to_zarr(tmp_path / "grid.zarr", consolidated=False)
+        with pytest.raises(ValueError, match="not a station store"):
+            StationObservations(str(tmp_path / "grid.zarr"))
+
+    def test_campaign_scores_the_stations(self):
+        cfg = run_scorecard.compose_campaign("wn2_obs_2025_scorecard", [])
+        assert cfg.output.regrid.method == "bilinear"
+        assert cfg.output.regrid.grid._target_.endswith("observations.station_grid")
+        assert list(cfg.scoring.variables) == ["t2m", "u10m", "v10m"]
+        assert cfg.scoring.nan_policy == "mask" and not cfg.scoring.lat_weights
+        assert not cfg.scoring.online.lsd
+        assert len(cfg.start_times) == 48
+        labels = run_scorecard.source_labels(OmegaConf.to_container(cfg, resolve=False))
+        assert labels["verification_source"] == "StationObservations"

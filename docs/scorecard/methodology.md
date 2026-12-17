@@ -47,9 +47,8 @@ analyses, and the plot's Initialization selector switches between them.
 - **HealDA v2**: the same 2025 initial conditions, started from HealDA v2
   analyses. HealDA is an AI data assimilation model. A network on a HEALPix
   mesh turns a window of raw conventional and satellite observations from the
-  NNJA archive into a global analysis. ERA5 stays the truth, so the plot draws
-  the ERA5-initialized run dashed beside it. Inputs that HealDA does not
-  produce, such as six-hour precipitation, come from ERA5.
+  NNJA archive into a global analysis. ERA5 stays the truth. Inputs that
+  HealDA does not produce, such as six-hour precipitation, come from ERA5.
 - **IFS**: a separate 2026 scorecard. The IFS HRES analyses of ECMWF open data
   give both its initial conditions and its truth, so the plot draws no ERA5 run
   and no baselines beside it. Its 17 initial conditions run every 54 hours from
@@ -58,6 +57,9 @@ analyses, and the plot's Initialization selector switches between them.
   sea-surface temperature. Those come from ERA5T and are not scored. The
   six-hour precipitation truth is the 0 to 6 h accumulation of the previous IFS
   cycle.
+
+The plot opens the HealDA v2 and IFS runs on their 06 and 18 UTC initial
+conditions. The Init hour selector switches to all hours or to one hour.
 
 ## Reading the plot
 

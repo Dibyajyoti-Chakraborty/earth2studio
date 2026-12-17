@@ -35,12 +35,16 @@ baselines:
 #         docs/scorecard/methodology.md holds the details. A plain string is
 #         the label alone.
 #         `standalone: true` marks a campaign scored against its own truth,
-#         so the plot draws no ERA5-initialized run or baselines beside it.
+#         so the plot draws no baselines beside it.
+#         `default_hour` is the Init hour split the plot opens on for that
+#         initialization, such as 06Z+18Z (an hour group of
+#         recipes/eval/scorecard/export_scores.py).
 #         A run from a different year than the ERA5 run adds a Year selector
 #         to the plot.
 initializations:
   healda:
     label: HealDA v2
+    default_hour: 06Z+18Z
     description: started from HealDA v2 analyses, scored against ERA5.
     reference: >-
       Gupta, A., Subramaniam, A., Pritchard, M. S., Kashinath, K., Frolov, S.,
@@ -50,6 +54,7 @@ initializations:
   ifs:
     label: IFS
     standalone: true
+    default_hour: 06Z+18Z
     description: >-
       a separate 2026 scorecard, started from and scored against IFS analyses.
 labels:

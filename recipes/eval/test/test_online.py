@@ -81,7 +81,7 @@ from src.output import build_regridders, progress_path, stream_variables  # noqa
 from src.regions import build_spatial_weights  # noqa: E402
 from src.runners import build_runner  # noqa: E402
 
-from earth2studio.grids import LatLonGrid  # noqa: E402
+from earth2studio.grids import LatLonGrid, PointGrid  # noqa: E402
 from earth2studio.run import Pipeline, ProgressStore, WorkItem  # noqa: E402
 from earth2studio.run.work import (  # noqa: E402
     MANIFEST_NAME,
@@ -237,6 +237,72 @@ class IndexSource:
 
     async def fetch(self, time_, variable) -> xr.DataArray:
         return self(time_, variable)
+
+
+# Stations off the small grid's nodes, away from the dateline, where
+# bilinear interpolation of the analytic (linear) field is exact.
+POINT_LAT = np.array([30.0, -30.0, 60.0, 0.0])
+POINT_LON = np.array([45.0, 90.0, 22.5, 202.5])
+
+
+def small_points() -> PointGrid:
+    """The station grid of the point-grid tests, importable by Hydra."""
+    return PointGrid(POINT_LAT, POINT_LON)
+
+
+class PointSource:
+    """Analytic truth at the stations of :func:`small_points`.
+
+    Parameters
+    ----------
+    offset : float, optional
+        Constant added to every value, by default 0
+    rate_per_hour : float, optional
+        Linear trend per hour since ``T0``, by default 0
+    missing : list[int] | None, optional
+        Stations without reports (NaN at every time), by default None
+    """
+
+    def __init__(
+        self,
+        offset: float = 0.0,
+        rate_per_hour: float = 0.0,
+        missing: list[int] | None = None,
+    ) -> None:
+        self.offset = float(offset)
+        self.rate_per_hour = float(rate_per_hour)
+        self.missing = list(missing or [])
+
+    def __call__(self, time, variable) -> xr.DataArray:
+        times = np.atleast_1d(np.asarray(time, dtype="datetime64[ns]"))
+        variables = [str(v) for v in np.atleast_1d(np.asarray(variable))]
+        hours = (times - np.datetime64(T0, "ns")) / np.timedelta64(1, "h")
+        index = np.array(
+            [VARIABLES.index(v) if v in VARIABLES else 0 for v in variables]
+        )
+        data = (
+            self.offset
+            + self.rate_per_hour * hours[:, None, None]
+            + 10.0 * index[None, :, None]
+            + POINT_LAT / 100.0
+            + POINT_LON / 1000.0
+        ).astype(np.float32)
+        data[:, :, self.missing] = np.nan
+        grid = small_points()
+        return xr.DataArray(
+            data,
+            dims=("time", "variable", "x"),
+            coords={
+                "time": times,
+                "variable": variables,
+                "x": grid.x,
+                "lat": ("x", grid.latitude),
+                "lon": ("x", grid.longitude),
+            },
+        )
+
+    async def fetch(self, time, variable) -> xr.DataArray:
+        return self(time, variable)
 
 
 def _single_comm(ensemble_size: int) -> GroupComm:
@@ -1658,6 +1724,57 @@ class TestEndToEnd:
         np.testing.assert_allclose(
             scores["mse__t2m"].sel(lead_time=LEADS[1]).values, 9.0, atol=1e-6
         )
+
+    def test_point_grid_scores_stations_by_region_without_gaps(self, tmp_path) -> None:
+        cfg = _online_cfg(tmp_path, members_per_rank=2)
+        with open_dict(cfg):
+            cfg.output.regrid = {
+                "grid": {"_target_": "test.test_online.small_points"},
+                "method": "bilinear",
+            }
+            cfg.verification_source = {
+                "_target_": "test.test_online.PointSource",
+                "rate_per_hour": 0.5,
+                "missing": [1],
+            }
+            cfg.scoring.nan_policy = "mask"
+            cfg.scoring.lat_weights = False
+            cfg.scoring.regions = {
+                "global": None,
+                "north": {"lat": [20, 90]},
+                "east": {"lon": [80, 210]},
+            }
+        run_online(cfg)
+        out = Path(cfg.output.path)
+        stats = xr.open_zarr(out / "stats.zarr", consolidated=False).sel(time=T0)
+        # Uniform weights count reports: station 1 never reports, so the
+        # stations north of 20N are 0 and 2, and east of 80E only 3.
+        np.testing.assert_allclose(
+            stats["w_sum__t2m"].isel(lead_time=1).values, [3.0, 2.0, 1.0]
+        )
+        scores = xr.open_zarr(out / "scores.zarr", consolidated=True)
+        assert list(scores["region"].values) == ["global", "north", "east"]
+        hours = LEADS.astype("timedelta64[h]").astype(float)
+        for region in ("global", "north", "east"):
+            mse = (
+                scores["mse__t2m"]
+                .sel(region=region)
+                .transpose("time", "ensemble", "lead_time")
+                .values
+            )
+            # float32 interpolation: exact up to rounding.
+            np.testing.assert_allclose(
+                mse,
+                np.broadcast_to((0.5 * hours) ** 2, mse.shape),
+                rtol=1e-5,
+                atol=1e-6,
+            )
+            np.testing.assert_allclose(
+                scores["bias__z500"].sel(region=region).transpose("time", "lead_time"),
+                np.broadcast_to(-0.5 * hours, (2, 3)),
+                rtol=1e-5,
+                atol=1e-5,
+            )
 
     def test_named_references_write_their_own_stores(self, tmp_path) -> None:
         cfg = _online_cfg(tmp_path, members_per_rank=2)

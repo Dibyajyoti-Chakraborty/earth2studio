@@ -26,6 +26,7 @@ weight every grid point the same. Each variable keeps its own units.
 | Metric | What it measures | Units |
 | --- | --- | --- |
 | RMSE, MAE | error of a single forecast, one member for an ensemble | variable's |
+| Bias | mean forecast minus truth, 0 for an unbiased model | variable's |
 | Log spectral distance | error in the power spectrum, whole globe only | dB |
 | RMSE (ensemble mean) | error of the ensemble mean | variable's |
 | CRPS | error of the full ensemble distribution | variable's |
@@ -61,12 +62,46 @@ analyses, and the plot's Initialization selector switches between them.
 The plot opens the HealDA v2 and IFS runs on their 06 and 18 UTC initial
 conditions. The Init hour selector switches to all hours or to one hour.
 
+## Verification against observations
+
+Some models also have runs scored against weather station reports instead of
+an analysis. The plot's Verification selector switches between the two.
+
+- **Stations**: 3,276 stations of the GHCN hourly archive of NOAA. Each
+  carries a WMO identifier and reported 2 m temperature at 90% or more of the
+  2025 hours at 00, 06, 12, and 18 UTC. Where two or more share a 0.25° cell,
+  the one reporting most often stays. Stations with more than 1% of their
+  wind reports above 30 m/s stay out. The
+  [station list](https://github.com/NVIDIA/earth2studio/tree/main/recipes/eval/scorecard/cfg/stations)
+  sits in the scorecard recipe.
+- **Variables**: 2 m temperature and the two 10 m wind components. Fields
+  without station reports, such as those on pressure levels, drop out of the
+  plot's lists.
+- **Matching**: each station keeps its report nearest every valid time,
+  within 30 minutes. A station without one leaves that step. Bilinear
+  interpolation brings the forecast to the station's position, with no
+  correction for the height difference between the station and the model's
+  terrain.
+- **Quality control**: reports below 180 K or above 335 K, and winds above
+  50 m/s, drop out. The quality codes of the archive stay unused.
+- **Weighting**: every report counts the same. Dense networks, such as those
+  of Europe and North America, carry most of the global average. The Region
+  selector shows each area on its own.
+- **Metrics**: the same as against ERA5, plus Bias, and without Spread /
+  Skill. The error against a station includes observation and
+  representativeness error, which the ensemble spread does not.
+
+The analyses that start the forecasts assimilate reports from these stations,
+so the scores of the first day are not independent of them.
+
 ## Reading the plot
 
 Pick a metric, variable, and level, then hover for the exact value at each
 lead time. The other selectors appear when a run has the data:
 
 - **Initialization** and **Year**: switch between the runs above.
+- **Verification**: the analysis truth or station observations, for runs
+  that have both.
 - **Region**: continental and latitude-band subsets of the globe.
 - **Month**: initial conditions grouped by calendar month or by season (DJF,
   MAM, JJA, SON), drawn against the all-month curve.

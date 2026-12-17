@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import hydra
 import numpy as np
 import xarray as xr
 from loguru import logger
@@ -593,11 +594,23 @@ def check_scored_labels(
         )
 
 
-def _target_grid(spec: Any) -> str | LatLonGrid:
-    """Resolve an ``output.regrid.grid`` entry: a registered name or lat/lon axes."""
+def _target_grid(spec: Any) -> str | GridDefinition:
+    """Resolve an ``output.regrid.grid`` entry.
+
+    A registered name, lat/lon axes, or a ``_target_`` node whose call returns
+    a grid definition, such as the point grid of a station list.
+    """
     if isinstance(spec, str):
         return spec
     spec = dict(spec)
+    if "_target_" in spec:
+        grid = hydra.utils.instantiate(spec)
+        if not hasattr(grid, "topology") or not hasattr(grid, "coords"):
+            raise ValueError(
+                f"output.regrid.grid target {spec['_target_']} returned "
+                f"{type(grid).__name__}, not a grid definition"
+            )
+        return grid
     axes = []
     for key in ("lat", "lon"):
         axis = spec.get(key)
@@ -618,15 +631,16 @@ class RegridSpec:
 
     Attributes
     ----------
-    target : str | LatLonGrid
-        Registered grid name, or explicit latitude and longitude axes.
+    target : str | GridDefinition
+        Registered grid name, explicit latitude and longitude axes, or a grid
+        built by a ``_target_`` node.
     method : str
         Registered regridder method, ``nearest`` by default.
     options : dict[str, Any]
         Keyword arguments of the regridder, such as ``fill_value``.
     """
 
-    target: str | LatLonGrid
+    target: str | GridDefinition
     method: str = "nearest"
     options: dict[str, Any] = field(default_factory=dict)
 
@@ -647,10 +661,11 @@ class RegridSpec:
 def regrid_spec(cfg: DictConfig) -> RegridSpec | None:
     """Parse ``output.regrid``; ``null`` keeps every stream on its native grid.
 
-    The block names a ``grid`` (a registered name such as ``latlon-0.25deg``, or
-    ``{lat: {start, stop, num}, lon: {...}}``), an optional ``method`` (default
-    ``nearest``) and the regridder's keyword arguments, under ``options`` or as
-    further keys of the block.
+    The block names a ``grid`` (a registered name such as ``latlon-0.25deg``,
+    ``{lat: {start, stop, num}, lon: {...}}``, or a ``_target_`` node returning
+    a grid definition, such as the point grid of a station list), an optional
+    ``method`` (default ``nearest``) and the regridder's keyword arguments,
+    under ``options`` or as further keys of the block.
 
     Parameters
     ----------

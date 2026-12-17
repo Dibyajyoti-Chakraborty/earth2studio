@@ -90,6 +90,7 @@ EXPORTS = HERE / "exports"
 METRICS: dict[str, tuple[str, tuple[str, ...]]] = {
     "rmse": ("RMSE", ("rmse", "mse")),
     "mae": ("MAE", ("mae",)),
+    "bias": ("Bias", ("bias",)),
     "lsd": ("Log spectral distance", ("lsd",)),
     "acc": ("ACC", ("acc",)),
     "ensemble_mean_mse": ("RMSE (ensemble mean)", ("ensemble_mean_mse",)),
@@ -109,6 +110,12 @@ HOUR_GROUPS: dict[str, tuple[int, ...]] = {"06Z+18Z": (6, 18)}
 # Spectral metrics are global by construction: the online path stores them
 # only in the whole-grid region, so the regional exports skip them.
 GLOBAL_ONLY = {"lsd"}
+
+# Truths that are observations (the verification_source label). Their
+# ensemble-mean RMSE carries the observation and representativeness error
+# that the spread lacks, so the spread/skill ratio reads too low and the
+# exports leave it out.
+OBSERVATION_TRUTHS = {"StationObservations"}
 
 MONTHS = (
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -383,12 +390,16 @@ def build_metrics(
     months: tuple[int, ...] | None = None,
     hour: int | tuple[int, ...] | None = None,
     window: Window | None = None,
+    exclude: frozenset[str] = frozenset(),
 ) -> dict:
-    """The ``metrics`` block for one (region, months, hour, window) slice."""
+    """The ``metrics`` block for one (region, months, hour, window) slice,
+    without the metric keys in ``exclude``."""
     stored = {k.split("__")[0] for k in ds.data_vars if "__" in k}
 
     metrics: dict = {}
     for key, (label, sources) in METRICS.items():
+        if key in exclude:
+            continue
         if key == "spread_skill":
             if not {"ensemble_mean_mse", "ensemble_variance"} <= stored:
                 continue
@@ -552,6 +563,7 @@ def build_events(
     variables: list[str],
     lead_h: list[float | int],
     events: dict[str, dict],
+    exclude: frozenset[str] = frozenset(),
 ) -> dict[str, dict]:
     """One ``metrics`` block per event: its region, windowed in time.
 
@@ -583,6 +595,7 @@ def build_events(
             lead_h,
             region=None if region == "global" else region,
             window=window,
+            exclude=exclude,
         )
         if not metrics:
             print(f"!! event {name}: no scored (IC, lead) pairs inside its window")
@@ -636,6 +649,12 @@ def export(
     }
 
     out_leads = lead_h[1:] if lead_h and lead_h[0] == 0 else lead_h
+    sources = data_sources(run)
+    exclude = frozenset(
+        {"spread_skill"}
+        if sources.get("verification_source") in OBSERVATION_TRUTHS
+        else ()
+    )
     doc = {
         "model": model,
         "run": run.name,
@@ -644,7 +663,7 @@ def export(
         "initial_conditions": times,
         "lead_hours": out_leads,
         "variables": variables,
-        **data_sources(run),
+        **sources,
         "units": {v: unit_for(v) for v in variables},
         "variable_groups": {v: group_of(v) for v in variables},
         "aggregation": (
@@ -653,7 +672,7 @@ def export(
             "lead 0 is excluded -- it is the initial condition, identically 0"
         ),
         "provenance": provenance(run),
-        "metrics": build_metrics(ds, variables, lead_h),
+        "metrics": build_metrics(ds, variables, lead_h, exclude=exclude),
     }
 
     # Split documents: one per non-global region (the global split IS the
@@ -662,7 +681,7 @@ def export(
     for region in regions:
         if region == "global" or region in event_only_regions:
             continue
-        metrics = build_metrics(ds, variables, lead_h, region=region)
+        metrics = build_metrics(ds, variables, lead_h, region=region, exclude=exclude)
         if metrics:
             splits[f"region_{region}"] = {"region": region, "metrics": metrics}
     # Event campaigns pick their initial conditions around a few case dates.
@@ -675,11 +694,13 @@ def export(
         for name, season_months in SEASONS.items():
             if not set(season_months) & set(months_present):
                 continue
-            metrics = build_metrics(ds, variables, lead_h, months=season_months)
+            metrics = build_metrics(
+                ds, variables, lead_h, months=season_months, exclude=exclude
+            )
             if metrics:
                 monthly[name] = metrics
         for m in months_present:
-            metrics = build_metrics(ds, variables, lead_h, months=(m,))
+            metrics = build_metrics(ds, variables, lead_h, months=(m,), exclude=exclude)
             if metrics:
                 monthly[MONTHS[m - 1]] = metrics
         if monthly:
@@ -690,7 +711,7 @@ def export(
     if len(hours_present) > 1:
         hourly: dict = {}
         for h in hours_present:
-            metrics = build_metrics(ds, variables, lead_h, hour=h)
+            metrics = build_metrics(ds, variables, lead_h, hour=h, exclude=exclude)
             if metrics:
                 hourly[f"{h:02d}Z"] = metrics
         groups = []
@@ -736,7 +757,7 @@ def export(
             key=sort_key,
         )
         src_lead_h = lead_hours(src_ds)
-        built = build_events(src_ds, src_vars, src_lead_h, src_events)
+        built = build_events(src_ds, src_vars, src_lead_h, src_events, exclude)
         for name, block in built.items():
             by_event[name] = {**block, "run": src_run.name}
         if built:

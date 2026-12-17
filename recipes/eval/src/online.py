@@ -105,6 +105,7 @@ from .output import (
 from .regions import (
     build_spatial_weights,
     events_to_attrs,
+    grid_points,
     parse_events,
     scoring_regions,
 )
@@ -3899,10 +3900,13 @@ class OnlineRun:
             if valid_ranges_cfg is not None
             else {}
         )
+        # On a point grid (station lists) the region boxes and latitude
+        # weights read each point's own lat/lon.
         weights = build_spatial_weights(
             spatial_coords,
             bool(cfg.scoring.get("lat_weights", False)),
             regions=settings.regions,
+            points=grid_points(grid),
         )
         region_names = None if settings.regions is None else list(settings.regions)
         statistics = build_statistics(

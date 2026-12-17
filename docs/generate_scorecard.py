@@ -577,6 +577,8 @@ function drawCurve(){
     :D.lat_weights===false?"Uniformly weighted on the model grid":"Latitude-weighted";
   $("#s").textContent=(
     k==="spread_skill"?"Ensemble spread over ensemble-mean RMSE. 1.0 is calibrated; below 1 is over-confident."
+    // Spread is neither better low nor high: it should match the ensemble-mean RMSE.
+    :k==="ensemble_variance"?"A calibrated ensemble's spread matches its ensemble-mean RMSE. "+weighting+", averaged over initial conditions."
     :k==="bias"?"Mean forecast minus truth; 0 is unbiased. "+weighting+", averaged over initial conditions."
     :LOWER.includes(k)?"Lower is better. "+weighting+", averaged over initial conditions."
     :"Higher is better.")+inote()+bnote+((split&&split.note)||"");

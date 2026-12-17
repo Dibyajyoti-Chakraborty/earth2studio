@@ -20,7 +20,8 @@
 #         (a per-model config's `label:` always wins).
 # metrics.lower_is_better: metrics whose skill curves read "lower is better";
 #         drives the plot's subtitle. Anything not listed reads higher-better
-#         (acc) or has its own rule (spread_skill targets 1.0).
+#         (acc) or has its own rule (spread_skill targets 1.0, and
+#         ensemble_variance, the Spread, should match the ensemble-mean RMSE).
 # baselines: reference runs (exported like any model) that the plot overlays
 #         as dashed lines instead of giving them their own scorecard pages.
 baselines:
@@ -95,5 +96,5 @@ data_sources:
   IFS+ARCO_ERA5T: IFS analyses (ECMWF open data), filled from ERA5T
   StationObservations: GHCN hourly station reports
 metrics:
-  lower_is_better: [rmse, mae, lsd, ensemble_mean_mse, crps, ensemble_variance]
+  lower_is_better: [rmse, mae, lsd, ensemble_mean_mse, crps]
 ---

@@ -105,7 +105,8 @@ lead time. The other selectors appear when a run has the data:
 - **Region**: continental and latitude-band subsets of the globe.
 - **Month**: initial conditions grouped by calendar month or by season (DJF,
   MAM, JJA, SON), drawn against the all-month curve.
-- **Init hour**: initial conditions grouped by synoptic cycle.
+- **Init hour**: initial conditions grouped by synoptic cycle, or 06 and 18
+  UTC together, drawn on their own.
 - **Event**: skill during a named weather event, inside its time window and
   its region.
 - **View**: the per-initial-condition heat map of RMSE or CRPS, instead of the

@@ -397,7 +397,8 @@ function varName(){
 // for the current metric/variable, or null when the whole-grid / all-IC
 // curve is the only one to show.  undefined y means the split has no data for this
 // metric (e.g. LSD is spectral, hence global-only).  An event split also
-// carries a note for the subtitle: its window, region and IC count.
+// carries a note for the subtitle: its window, region and IC count.  ref
+// names the all-IC curve drawn beside the split, or null for none.
 function activeSplit(st=S){
   const k=mSel.value,v=varName();
   if(moSel.value&&moSel.value!=="all"){
@@ -406,7 +407,8 @@ function activeSplit(st=S){
   }
   if(hSel.value&&hSel.value!=="all"){
     const hh=st.HOURLY&&st.HOURLY.metrics_by_hour[hSel.value];
-    return {y:hh&&hh[k]?hh[k].values[v]:undefined,label:hSel.value+" ICs",ref:"All hours"};
+    // No All hours curve beside it: the hour split stands alone.
+    return {y:hh&&hh[k]?hh[k].values[v]:undefined,label:hSel.value+" ICs",ref:null};
   }
   if(eSel.value&&eSel.value!=="none"){
     const ev=st.EVENTS&&st.EVENTS.metrics_by_event[eSel.value];
@@ -603,7 +605,7 @@ function drawCurve(){
   const own=S.init==="era5"?LABEL:`${INITS[S.init]} IC`;
   const color=S.init==="era5"?"--s1":"--s2";
   const series=split
-    ?[{y:base,label:split.ref+tag,color:"--muted",dash:"5 5"},
+    ?[...(split.ref?[{y:base,label:split.ref+tag,color:"--muted",dash:"5 5"}]:[]),
       {y:split.y||[],label:split.label+tag,color},...extras]
     :[{y:base,label:extras.length?own:"",color},...extras];
   legend((split||extras.length)?series:null);

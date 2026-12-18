@@ -26,7 +26,7 @@ Runs scored with regional splits (``scoring.regions``) additionally get
 one ``eval_scores_<model>_region_<name>.json`` per non-global region; runs
 spanning more than one calendar month, other than event campaigns, get
 ``eval_scores_<model>_monthly.json`` (individual months plus DJF/MAM/JJA/SON
-season blocks); runs with more than
+season blocks, and the same blocks within each hour group); runs with more than
 one initialization hour get ``eval_scores_<model>_hourly.json`` (per synoptic
 hour, plus the hour groups of ``HOUR_GROUPS``); and every run gets ``eval_scores_<model>_heatmap.json`` with per-IC
 skill grids for every scored variable.  Runs with ``scoring.events``, or a
@@ -705,6 +705,31 @@ def export(
                 monthly[MONTHS[m - 1]] = metrics
         if monthly:
             splits["monthly"] = {"months": list(monthly), "metrics_by_month": monthly}
+            # The same blocks on each hour group's initial conditions alone,
+            # so the plot can show a month inside the 06Z+18Z view that the
+            # HealDA- and IFS-initialized runs open on.
+            hours_all = {int(h) for h in ds.time.dt.hour.values}
+            by_group: dict = {}
+            for gname, group in HOUR_GROUPS.items():
+                if not set(group) < hours_all:
+                    continue
+                blocks = {}
+                for name in monthly:
+                    block_months = SEASONS.get(name) or (MONTHS.index(name) + 1,)
+                    metrics = build_metrics(
+                        ds,
+                        variables,
+                        lead_h,
+                        months=block_months,
+                        hour=group,
+                        exclude=exclude,
+                    )
+                    if metrics:
+                        blocks[name] = metrics
+                if blocks:
+                    by_group[gname] = blocks
+            if by_group:
+                splits["monthly"]["metrics_by_hour_month"] = by_group
 
     # Time-of-day split: ICs grouped by synoptic initialization hour.
     hours_present = sorted({int(h) for h in ds.time.dt.hour.values})
@@ -717,7 +742,9 @@ def export(
         groups = []
         for name, group in HOUR_GROUPS.items():
             if set(group) < set(hours_present):
-                metrics = build_metrics(ds, variables, lead_h, hour=group)
+                metrics = build_metrics(
+                    ds, variables, lead_h, hour=group, exclude=exclude
+                )
                 if metrics:
                     hourly[name] = metrics
                     groups.append(name)

@@ -52,7 +52,8 @@ analyses, and the plot's Initialization selector switches between them.
   HealDA does not produce, such as six-hour precipitation, come from ERA5.
 - **IFS**: a separate 2026 scorecard. The IFS HRES analyses of ECMWF open data
   give both its initial conditions and its truth, so the plot draws no ERA5 run
-  and no baselines beside it. Its 17 initial conditions run every 54 hours from
+  beside it. Its baselines run on the same initial conditions and IFS truth.
+  Its 17 initial conditions run every 54 hours from
   2026-10-20 12 UTC to 2026-11-25 12 UTC. From the 2026-10-20 06 UTC cycle on,
   the open data carries every input the models need except sea ice and
   sea-surface temperature. Those come from ERA5T and are not scored. The
@@ -107,7 +108,8 @@ lead time. The other selectors appear when a run has the data:
   that have both.
 - **Region**: continental and latitude-band subsets of the globe.
 - **Month**: initial conditions grouped by calendar month or by season (DJF,
-  MAM, JJA, SON), drawn against the all-month curve.
+  MAM, JJA, SON), drawn against the all-month curve. Inside the 06 and 18 UTC
+  view, a month covers those initial conditions alone and stands on its own.
 - **Init hour**: initial conditions grouped by synoptic cycle, or 06 and 18
   UTC together, drawn on their own.
 - **Event**: skill during a named weather event, inside its time window and
@@ -115,10 +117,12 @@ lead time. The other selectors appear when a run has the data:
 - **View**: the per-initial-condition heat map of RMSE or CRPS, instead of the
   curves averaged over initial conditions.
 - **Baseline**: persistence and climatology reference forecasts, dashed. They
-  appear for global models scored against ERA5.
+  appear for global models scored against ERA5, and for the IFS runs, scored
+  against IFS analyses on the same initial conditions.
 
-Only one of Region, Month, Init hour, and Event applies at a time. Baselines
-always cover the whole grid and all initial conditions.
+Only one of Region, Month, Init hour, and Event applies at a time, except a
+month inside the 06 and 18 UTC view. Baselines always cover the whole grid and
+all initial conditions.
 
 ## Data and reproducibility
 

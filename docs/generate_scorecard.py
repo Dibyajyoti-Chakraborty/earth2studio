@@ -83,8 +83,9 @@ BASELINES = DEFAULTS.get("baselines", {}) or {}
 # Each entry is either the label alone or a mapping with ``label``,
 # ``description`` (the page's Initialization section, ahead of the plot),
 # ``reference`` (joins the page's Reference section), ``standalone``
-# (a campaign scored against its own truth, so the plot draws no baselines
-# beside it) and ``default_hour`` (the Init hour split the plot opens on).
+# (a campaign scored against its own truth, so the plot draws beside it only
+# baselines exported for it, eval_scores_<baseline>_<key>.json) and
+# ``default_hour`` (the Init hour split the plot opens on).
 # The ERA5-initialized run is the model's main page view; the plot never
 # draws it beside another initialization.
 _INIT_RAW = DEFAULTS.get("initializations", {}) or {}
@@ -94,6 +95,8 @@ INITIALIZATIONS = {
 }
 INIT_PROSE = {k: (v if isinstance(v, dict) else {}) for k, v in _INIT_RAW.items()}
 STANDALONE = [k for k, v in INIT_PROSE.items() if v.get("standalone")]
+# Filled by main(): baselines exported per standalone initialization.
+BASE_INITS: dict[str, list[str]] = {}
 # Init-hour split the plot opens on for each initialization, e.g. 06Z+18Z
 # (an hour group of recipes/eval/scorecard/export_scores.py).
 INIT_HOURS = {
@@ -291,7 +294,8 @@ $("#title").textContent=LABEL;
 const INITS=__INITS__;
 const INIT_KEYS=["era5",...(Q.get("inits")||"").split(",").filter(k=>k in INITS)];
 // Standalone initializations are campaigns of their own, scored against
-// their own truth: no ERA5-initialized reference and no baselines beside them.
+// their own truth: no ERA5-initialized reference beside them, and only the
+// baselines scored against the same truth (BASE_INITS).
 const SOLO=__SOLO__;
 // Init-hour split each initialization opens on (initializations.<key>.
 // default_hour), when its export carries it; others open on All hours.
@@ -334,7 +338,19 @@ const mSel=$("#m"),vSel=$("#v"),lSel=$("#l"),rSel=$("#r"),moSel=$("#mo"),
       hSel=$("#h"),eSel=$("#e"),bSel=$("#b"),vwSel=$("#vw"),iSel=$("#i"),ySel=$("#y"),
       tSel=$("#tr");
 const BASELINES=__BASELINES__;
-const BCACHE={}; // baseline name -> its main eval_scores_<name>.json
+const BCACHE={}; // baseline export name -> its main eval_scores_<name>.json
+// Baselines of a standalone initialization: scored against that
+// initialization's own truth and exported as eval_scores_<baseline>_<init>.json
+// (BASE_INITS lists them per initialization).  The others draw the
+// ERA5-verified eval_scores_<baseline>.json.
+const BASE_INITS=__BASE_INITS__;
+const bkey=b=>solo()?`${b}_${S.init}`:b;
+function baselinesApply(){
+  // Station truth has no baseline runs; a standalone initialization has them
+  // only when its own baseline exports exist.
+  if(S.truth)return false;
+  return !solo()||(BASE_INITS[S.init]||[]).length>0;
+}
 // The heatmap view swaps in its own (narrower) metric/variable sets.
 function metricSet(){return vwSel.value==="heat"&&S.HEAT?S.HEAT.metrics:D.metrics;}
 function fillMetrics(){
@@ -402,6 +418,15 @@ function varName(){
 function activeSplit(st=S){
   const k=mSel.value,v=varName();
   if(moSel.value&&moSel.value!=="all"){
+    // Inside an hour group (06Z+18Z) the month covers that group's initial
+    // conditions alone and stands without an all-month curve.
+    const g=hourGroup();
+    if(g){
+      const gm=st.MONTHLY&&(st.MONTHLY.metrics_by_hour_month||{})[g];
+      const mm=gm&&gm[moSel.value];
+      return {y:mm&&mm[k]?mm[k].values[v]:undefined,
+              label:`${moSel.value}, ${g.replace("+"," + ")} ICs`,ref:null};
+    }
     const mm=st.MONTHLY&&st.MONTHLY.metrics_by_month[moSel.value];
     return {y:mm&&mm[k]?mm[k].values[v]:undefined,label:moSel.value,ref:"All months"};
   }
@@ -593,16 +618,17 @@ function drawCurve(){
   // per baseline.
   const dashes=["6 5","2 5"];
   const extras=activeBaselines().map(b=>{
-    const mB=BCACHE[b].metrics[k]||
-      (k==="ensemble_mean_mse"?BCACHE[b].metrics.rmse:null);
-    const y=mB&&mB.values[v]?alignLeads(BCACHE[b].lead_hours,mB.values[v]):null;
+    const bd=BCACHE[bkey(b)];
+    const mB=bd.metrics[k]||(k==="ensemble_mean_mse"?bd.metrics.rmse:null);
+    const y=mB&&mB.values[v]?alignLeads(bd.lead_hours,mB.values[v]):null;
     return {y,label:BASELINES[b],color:"--muted",
             dash:dashes[Object.keys(BASELINES).indexOf(b)%dashes.length]};
   }).filter(s=>s.y);
   // Colour follows the initialization: the ERA5-initialised run is the
   // model's blue (--s1) on every view, another initialization's run takes
   // the second series colour (--s2).  The grey dashed references are the
-  // whole-grid and baseline runs, and a standalone view draws no baselines.
+  // whole-grid and baseline runs; a standalone view draws the baselines
+  // scored against its own truth, when they exist.
   const tag=S.init==="era5"?"":`, ${INITS[S.init]} IC`;
   const own=S.init==="era5"?LABEL:`${INITS[S.init]} IC`;
   const color=S.init==="era5"?"--s1":"--s2";
@@ -669,37 +695,41 @@ function drawCurve(){
 // Region, month, init hour and event are mutually exclusive splits: the
 // monthly breakdown is computed on the whole grid, so picking a month
 // snaps the region back to Global (and vice versa the month back to All).
+// The hour group on display (06Z+18Z), or "" for all hours or one hour.
+function hourGroup(){return hSel.value&&hSel.value.includes("+")?hSel.value:"";}
 function syncControls(){
   // One split at a time: region, month/season, init hour and event are
   // computed on independent axes, so combining them would need cross
-  // exports.  The baseline overlays stay available in every curve view:
-  // they are always whole-grid all-IC references (noted in the subtitle),
-  // so they never depend on the split.  The heatmap is a per-IC view of
-  // one model.
+  // exports.  The one cross export is a month inside an hour group, the
+  // 06Z+18Z view the HealDA- and IFS-initialized runs open on.  The
+  // baseline overlays stay available in every curve view: they are always
+  // whole-grid all-IC references (noted in the subtitle), so they never
+  // depend on the split.  The heatmap is a per-IC view of one model.
   const heat=vwSel.value==="heat";
   const monthOn=moSel.value&&moSel.value!=="all";
   const regionOn=rSel.value&&rSel.value!=="global";
   const hourOn=hSel.value&&hSel.value!=="all";
+  const groupOn=!!hourGroup();
   const eventOn=eSel.value&&eSel.value!=="none";
   rSel.disabled=heat||monthOn||hourOn||eventOn;
-  moSel.disabled=heat||regionOn||hourOn||eventOn;
-  hSel.disabled=heat||regionOn||monthOn||eventOn;
+  moSel.disabled=heat||regionOn||(hourOn&&!groupOn)||eventOn;
+  hSel.disabled=heat||regionOn||(monthOn&&!(D.hour_groups||[]).length)||eventOn;
   eSel.disabled=heat||regionOn||monthOn||hourOn;
   bSel.disabled=heat;
-  // The baselines are ERA5-verified runs: a standalone initialization,
-  // scored against its own truth, or a run scored against stations has
-  // nothing to compare with them.
-  $("#bctl").hidden=!BASE_ON||solo()||!!S.truth;
+  $("#bctl").hidden=!BASE_ON||!baselinesApply();
 }
 let BASE_ON=false;  // the Baseline selector is set up (a global model)
 function activeBaselines(){
-  if(vwSel.value==="heat"||solo()||S.truth||!bSel.value||bSel.value==="none")return [];
+  if(vwSel.value==="heat"||!baselinesApply()||!bSel.value||bSel.value==="none")return [];
   const names=bSel.value==="both"?Object.keys(BASELINES):[bSel.value];
-  return names.filter(b=>b!==MODEL&&BCACHE[b]);
+  return names.filter(b=>b!==MODEL&&BCACHE[bkey(b)]
+    &&(!solo()||(BASE_INITS[S.init]||[]).includes(b)));
 }
 function onBaseline(){
   const want=(bSel.value==="both"?Object.keys(BASELINES).filter(b=>b!==MODEL):
-    (bSel.value&&bSel.value!=="none"?[bSel.value]:[]));
+    (bSel.value&&bSel.value!=="none"?[bSel.value]:[]))
+    .filter(b=>baselinesApply()&&(!solo()||(BASE_INITS[S.init]||[]).includes(b)))
+    .map(bkey);
   want.filter(b=>!(b in BCACHE)).forEach(b=>{
     BCACHE[b]=null;
     fetchJSON(`eval_scores_${b}.json`)
@@ -720,6 +750,8 @@ function onBaseline(){
 // switch while one is pending must not file the document under the other
 // initialization, and only the state on display gets redrawn.
 function onHour(){
+  // A single init hour does not combine with a month; an hour group does.
+  if(hSel.value!=="all"&&!hourGroup())moSel.value="all";
   if(hSel.value!=="all"&&!S.HOURLY){
     const st=S;
     fetchJSON(`eval_scores_${DATA()}_hourly.json`)
@@ -818,9 +850,10 @@ function setupControls(){
     hSel.value="all";
     // A fresh initialization opens on its default hour unless another split
     // is already chosen; within one initialization the choice stays.
-    const other=rSel.value&&rSel.value!=="global"||moSel.value&&moSel.value!=="all"
-      ||e0&&e0!=="none";
-    keep(hSel,HOUR_DEFAULT&&!other?(INIT_HOUR[S.init]||"all"):h0);
+    const own=INIT_HOUR[S.init]||"all";
+    const other=rSel.value&&rSel.value!=="global"
+      ||moSel.value&&moSel.value!=="all"&&!own.includes("+")||e0&&e0!=="none";
+    keep(hSel,HOUR_DEFAULT&&!other?own:h0);
   }
   HOUR_DEFAULT=false;
   $("#ectl").hidden=!(D.has_events&&D.events);
@@ -837,6 +870,7 @@ function setupControls(){
 // split or heat map the current selection needs for this initialization.
 function afterLoad(){
   setupControls();fillTruths();fillMetrics();fillVars();
+  if(BASE_ON)onBaseline();
   if(vwSel.value==="heat"&&!S.HEAT){onView();return;}
   loadSplit();
 }
@@ -929,7 +963,7 @@ loadModel()
     // to global models; a limited-area model has no comparable reference.
     const bnames=DOMAIN==="Global"?Object.keys(BASELINES).filter(b=>b!==MODEL):[];
     if(bnames.length){
-      BASE_ON=true;$("#bctl").hidden=solo()||!!S.truth;
+      BASE_ON=true;$("#bctl").hidden=!baselinesApply();
       bSel.appendChild(new Option("None","none"));
       bnames.forEach(b=>bSel.appendChild(new Option(BASELINES[b],b)));
       if(bnames.length>1)bSel.appendChild(new Option("Both","both"));
@@ -1553,12 +1587,21 @@ def main() -> int:
     shutil.rmtree(GENERATED, ignore_errors=True)
     GENERATED.mkdir(parents=True)
 
+    # Baselines scored against a standalone initialization's own truth,
+    # exported as eval_scores_<baseline>_<init>.json.
+    global BASE_INITS
+    BASE_INITS = {
+        k: [b for b in BASELINES if (STATIC / f"eval_scores_{b}_{k}.json").exists()]
+        for k in STANDALONE
+    }
+    BASE_INITS = {k: v for k, v in BASE_INITS.items() if v}
     # One shared plot for every model; it holds no data.
     (STATIC / "plot.html").write_text(
         PLOT_HTML.replace("__LOWER__", json.dumps(LOWER_IS_BETTER))
         .replace("__BASELINES__", json.dumps(BASELINES))
         .replace("__INITS__", json.dumps(INITIALIZATIONS))
         .replace("__SOLO__", json.dumps(STANDALONE))
+        .replace("__BASE_INITS__", json.dumps(BASE_INITS))
         .replace("__INIT_HOUR__", json.dumps(INIT_HOURS))
         .replace("__TRUTHS__", json.dumps(VERIFICATIONS))
     )

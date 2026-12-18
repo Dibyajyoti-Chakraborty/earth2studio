@@ -176,8 +176,10 @@ single hours. Its project is `<model>_<key>`, so it exports as
   HealDA v2 analyses and changes nothing else.
 * `aurora1p5ens_ifs_2026_scorecard` is a scorecard of its own, marked
   `standalone: true`. Its initial conditions and its truth both come
-  from the IFS HRES analyses of ECMWF open data, read live. The plot
-  draws no baselines beside it. From the
+  from the IFS HRES analyses of ECMWF open data, read live. Its
+  baselines, `persistence_ifs_2026_scorecard` and
+  `climatology_ifs_2026_scorecard`, run on the same initial conditions
+  and truth and export as `persistence_ifs` and `climatology_ifs`. From the
   2026-10-20 06 UTC cycle on, the open data carries every Aurora input
   except sea ice. Low, medium, and high cloud cover joined it then.
   `utils/sources.ARCO_ERA5T` supplies the sea ice from the preliminary
@@ -189,6 +191,11 @@ single hours. Its project is `<model>_<key>`, so it exports as
 python run_scorecard.py aurora1p5ens_ifs_2026_scorecard infer score
 python export_scores.py aurora1p5ens_ifs \
   --run models/aurora1p5ens_ifs/outputs/aurora1p5ens_ifs_2026_scorecard
+for b in persistence climatology; do
+  python run_scorecard.py ${b}_ifs_2026_scorecard infer score
+  python export_scores.py ${b}_ifs --main-only \
+    --run models/$b/outputs/${b}_ifs_2026_scorecard
+done
 ```
 
 ## Checkpoint ensembles

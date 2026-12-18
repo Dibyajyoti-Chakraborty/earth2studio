@@ -61,7 +61,9 @@ limitations under the License.
 <body><div class="wrap">
 <h1 class="title" id="title"></h1>
 <div class="bar">
+  <div class="ctl" id="yctl" hidden><label>Year</label><select id="y"></select></div>
   <div class="ctl" id="ictl" hidden><label>Initialization</label><select id="i"></select></div>
+  <div class="ctl" id="tctl" hidden><label>Verification</label><select id="tr"></select></div>
   <div class="ctl" id="vwctl" hidden><label>View</label><select id="vw">
     <option value="curve">Skill curve</option>
     <option value="heat">IC heat map</option></select></div>
@@ -102,14 +104,39 @@ $("#title").textContent=LABEL;
 // event / heat map splits), so switching tabs back and forth never
 // refetches, and a fetch that resolves after a tab switch still lands in
 // the state it started from.
-const INITS={"healda": "HealDA v2"};
+const INITS={"healda": "HealDA v2", "ifs": "IFS"};
 const INIT_KEYS=["era5",...(Q.get("inits")||"").split(",").filter(k=>k in INITS)];
-const newState=init=>({init,D:null,days:[],MONTHLY:null,RCACHE:{},HEAT:null,HOURLY:null,EVENTS:null});
+// Standalone initializations are campaigns of their own, scored against
+// their own truth: no ERA5-initialized reference beside them, and only the
+// baselines scored against the same truth (BASE_INITS).
+const SOLO=["ifs"];
+// Init-hour split each initialization opens on (initializations.<key>.
+// default_hour), when its export carries it; others open on All hours.
+const INIT_HOUR={"healda": "06Z+18Z", "ifs": "06Z+18Z"};
+let HOUR_DEFAULT=true;  // the next control rebuild applies INIT_HOUR
+const solo=()=>SOLO.includes(S.init);
+// Campaign year of each run (?years=era5:2025,ifs:2026), which the Year
+// selector shows for the run on display.
+const YEARS=Object.fromEntries((Q.get("years")||"").split(",")
+  .map(p=>p.split(":")).filter(p=>p.length===2&&INIT_KEYS.includes(p[0])));
+const yearOf=k=>YEARS[k]||YEARS.era5||"";
+// Truths: "" is the run's own analysis; every other key names a sibling
+// export set eval_scores_<model>[_<init>]_<key>*.json scored against it
+// (listed per initialization by ?truths=<init>:<key>, labelled by TRUTHS).
+// A state holds one initialization under one truth.
+const TRUTHS={"obs": "Station observations"};
+const TRUTH_OF={};
+(Q.get("truths")||"").split(",").map(p=>p.split(":"))
+  .filter(p=>p.length===2&&INIT_KEYS.includes(p[0])&&p[1] in TRUTHS)
+  .forEach(([i,t])=>(TRUTH_OF[i]=TRUTH_OF[i]||[]).push(t));
+const skey=(init,truth)=>truth?`${init}|${truth}`:init;
+const newState=(init,truth="")=>({init,truth,D:null,days:[],MONTHLY:null,RCACHE:{},HEAT:null,HOURLY:null,EVENTS:null});
 const STATES={era5:newState("era5")};
-let S=STATES.era5;    // the initialization on display
+let S=STATES.era5;    // the initialization and truth on display
 let D=null,days=[];   // S.D and its lead axis in days, aliased for the drawing code
-const DATA=()=>S.init==="era5"?MODEL:`${MODEL}_${S.init}`;
-const LOWER=["rmse", "mae", "lsd", "ensemble_mean_mse", "crps", "ensemble_variance"];
+const dataOf=st=>[MODEL,st.init==="era5"?"":st.init,st.truth].filter(Boolean).join("_");
+const DATA=()=>dataOf(S);
+const LOWER=["rmse", "mae", "lsd", "ensemble_mean_mse", "crps"];
 const css=n=>getComputedStyle(document.body).getPropertyValue(n).trim();
 const isFin=q=>q!=null&&isFinite(q);
 const pretty=n=>n.replace(/_/g," ").replace(/\b\w/g,c=>c.toUpperCase());
@@ -121,9 +148,22 @@ const fmt=v=>{if(!isFin(v))return "–";const a=Math.abs(v);
   if(a!==0&&(a<1e-3||a>=1e5))return v.toExponential(2);
   return v.toFixed(a>=100?1:a>=10?2:3);};
 const mSel=$("#m"),vSel=$("#v"),lSel=$("#l"),rSel=$("#r"),moSel=$("#mo"),
-      hSel=$("#h"),eSel=$("#e"),bSel=$("#b"),vwSel=$("#vw"),iSel=$("#i");
+      hSel=$("#h"),eSel=$("#e"),bSel=$("#b"),vwSel=$("#vw"),iSel=$("#i"),ySel=$("#y"),
+      tSel=$("#tr");
 const BASELINES={"persistence": "Persistence", "climatology": "Climatology"};
-const BCACHE={}; // baseline name -> its main eval_scores_<name>.json
+const BCACHE={}; // baseline export name -> its main eval_scores_<name>.json
+// Baselines of a standalone initialization: scored against that
+// initialization's own truth and exported as eval_scores_<baseline>_<init>.json
+// (BASE_INITS lists them per initialization).  The others draw the
+// ERA5-verified eval_scores_<baseline>.json.
+const BASE_INITS={};
+const bkey=b=>solo()?`${b}_${S.init}`:b;
+function baselinesApply(){
+  // Station truth has no baseline runs; a standalone initialization has them
+  // only when its own baseline exports exist.
+  if(S.truth)return false;
+  return !solo()||(BASE_INITS[S.init]||[]).length>0;
+}
 // The heatmap view swaps in its own (narrower) metric/variable sets.
 function metricSet(){return vwSel.value==="heat"&&S.HEAT?S.HEAT.metrics:D.metrics;}
 function fillMetrics(){
@@ -186,16 +226,27 @@ function varName(){
 // for the current metric/variable, or null when the whole-grid / all-IC
 // curve is the only one to show.  undefined y means the split has no data for this
 // metric (e.g. LSD is spectral, hence global-only).  An event split also
-// carries a note for the subtitle: its window, region and IC count.
+// carries a note for the subtitle: its window, region and IC count.  ref
+// names the all-IC curve drawn beside the split, or null for none.
 function activeSplit(st=S){
   const k=mSel.value,v=varName();
   if(moSel.value&&moSel.value!=="all"){
+    // Inside an hour group (06Z+18Z) the month covers that group's initial
+    // conditions alone and stands without an all-month curve.
+    const g=hourGroup();
+    if(g){
+      const gm=st.MONTHLY&&(st.MONTHLY.metrics_by_hour_month||{})[g];
+      const mm=gm&&gm[moSel.value];
+      return {y:mm&&mm[k]?mm[k].values[v]:undefined,
+              label:`${moSel.value}, ${g.replace("+"," + ")} ICs`,ref:null};
+    }
     const mm=st.MONTHLY&&st.MONTHLY.metrics_by_month[moSel.value];
     return {y:mm&&mm[k]?mm[k].values[v]:undefined,label:moSel.value,ref:"All months"};
   }
   if(hSel.value&&hSel.value!=="all"){
     const hh=st.HOURLY&&st.HOURLY.metrics_by_hour[hSel.value];
-    return {y:hh&&hh[k]?hh[k].values[v]:undefined,label:hSel.value+" ICs",ref:"All hours"};
+    // No All hours curve beside it: the hour split stands alone.
+    return {y:hh&&hh[k]?hh[k].values[v]:undefined,label:hSel.value+" ICs",ref:null};
   }
   if(eSel.value&&eSel.value!=="none"){
     const ev=st.EVENTS&&st.EVENTS.metrics_by_event[eSel.value];
@@ -214,44 +265,21 @@ function activeSplit(st=S){
   }
   return null;
 }
-// Subtitle note naming the initial-condition source of the drawn curve.
-function inote(withRef){
-  if(S.init==="era5")return "";
-  return ` Forecasts initialized from ${INITS[S.init]} analyses`
-    +(D.initial_conditions?` (${D.initial_conditions.length} initial conditions)`:"")
-    +(withRef?"; the dashed curve is the same model initialized from ERA5.":".");
-}
-// With another initialization on display, the ERA5-initialised run is
-// drawn dashed beside it under the same metric, variable and split.  Its
-// documents are fetched into the ERA5 state the first time they are
-// needed; a file that is missing (false) just leaves the reference out.
-function refState(){return S.init==="era5"?null:STATES.era5;}
-function refY(){
-  const st=refState();if(!st||!st.D)return null;
-  const k=mSel.value,v=varName(),sp=activeSplit(st);
-  const y=sp?sp.y:(st.D.metrics[k]&&st.D.metrics[k].values[v]);
-  return y?alignLeads(st.D.lead_hours,y):null;
-}
-function fetchRef(){
-  const st=refState();if(!st)return;
-  const f=suffix=>`eval_scores_${MODEL}${suffix}.json`;
-  if(st.D==null){fetchInto(st,"D",f(""));return;}
-  if(!st.D)return;
-  const reg=rSel.value;
-  if(moSel.value&&moSel.value!=="all"){if(st.MONTHLY==null)fetchInto(st,"MONTHLY",f("_monthly"));}
-  else if(hSel.value&&hSel.value!=="all"){if(st.HOURLY==null)fetchInto(st,"HOURLY",f("_hourly"));}
-  else if(eSel.value&&eSel.value!=="none"){if(st.EVENTS==null)fetchInto(st,"EVENTS",f("_events"));}
-  else if(reg&&reg!=="global"){if(!(reg in st.RCACHE))fetchInto(st,"RCACHE",f("_region_"+reg),reg);}
-}
-function fetchInto(st,key,file,region){
-  st.loading=st.loading||{};
-  if(st.loading[file])return;
-  st.loading[file]=true;
-  fetchJSON(file)
-    .then(d=>{if(region)st.RCACHE[region]=d;
-              else{st[key]=d;if(key==="D")st.days=d.lead_hours.map(h=>h/24);}},
-          ()=>{if(region)st.RCACHE[region]=false;else st[key]=false;})
-    .then(()=>{if(refState()===st){fetchRef();draw();}});
+// Subtitle note naming the initial-condition source of the drawn curve,
+// and the station truth when one is on display.
+function inote(){
+  const tn=S.truth?` Verified against ${TRUTHS[S.truth].toLowerCase()}, `
+    +"with the forecast interpolated to each station.":"";
+  if(S.init==="era5")return tn;
+  const nic=(D.initial_conditions||[]).length;
+  const n=nic?` (${nic} initial condition${nic===1?"":"s"})`:"";
+  if(solo()&&!S.truth){
+    // Name the truth only when the export records it.
+    const src=D.verification_source,truth=baseInitLabel(src);
+    return ` Forecasts initialized from ${INITS[S.init]} analyses${n}`
+      +(!src?".":truth==="ERA5"?", verified against ERA5.":`, verified against ${truth} analyses.`);
+  }
+  return ` Forecasts initialized from ${INITS[S.init]} analyses${n}.`+tn;
 }
 function legend(items){
   const lg=$("#lg");
@@ -332,10 +360,16 @@ function drawHeat(){
   const cw=(W-L-R)/nc,ch=(H-T-B)/nr;
   rows.forEach((row,ri)=>row.forEach((q,ci)=>{if(!isFin(q))return;
     mk(svg,"rect",{x:L+ci*cw,y:T+ri*ch,width:cw+0.4,height:ch+0.4,fill:col(q)});}));
-  // y: one tick per month (4 ICs/month); x: lead-day ticks like the curve.
-  for(let ri=0;ri<nr;ri+=4)
+  // y: about a dozen date ticks (one per four ICs on year-round campaigns),
+  // each as coarse as keeps the ticks apart: year-month, then month-day,
+  // then month-day-hour for sub-daily ICs; x: lead-day ticks like the curve.
+  const ystep=nr>24?4:Math.ceil(nr/12),yrows=[];
+  for(let ri=0;ri<nr;ri+=ystep)yrows.push(ri);
+  const apart=n=>new Set(yrows.map(ri=>ics[ri].slice(0,n))).size===yrows.length;
+  const ylab=apart(7)?s=>s.slice(0,7):apart(10)?s=>s.slice(5,10):s=>s.slice(5,13)+"Z";
+  for(const ri of yrows)
     mk(svg,"text",{x:L-8,y:T+(ri+0.5)*ch+3,class:"tk","text-anchor":"end"})
-      .textContent=ics[ri].slice(0,7);
+      .textContent=ylab(ics[ri]);
   const ax=leadTicks();
   for(const t of ax.ticks.filter(t=>t.d>0)){
     const d=t.d,X=L+(W-L-R)*(d-days[0])/((days[days.length-1]-days[0])||1);
@@ -371,18 +405,21 @@ function drawHeat(){
 function drawCurve(){
   const k=mSel.value,v=varName(),base=D.metrics[k].values[v]||[];
   const split=activeSplit();
-  const eraY=refY();
-  if(eraY===null)fetchRef();
   const svg=$("#c");svg.innerHTML="";
   const unit=D.metrics[k].unit||D.units[v]||"";
   const where=split?` — ${split.label}`:"";
   $("#t").textContent=`${D.metrics[k].label} — ${v}${unit?" ("+unit+")":""}${where}`;
   const bnote=activeBaselines().length
     ?" Baseline curves are whole-grid, all-IC references in every view.":"";
+  const weighting=S.truth?"Every station report counts the same"
+    :D.lat_weights===false?"Uniformly weighted on the model grid":"Latitude-weighted";
   $("#s").textContent=(
     k==="spread_skill"?"Ensemble spread over ensemble-mean RMSE. 1.0 is calibrated; below 1 is over-confident."
-    :LOWER.includes(k)?"Lower is better. "+(D.lat_weights===false?"Uniformly weighted on the model grid":"Latitude-weighted")+", averaged over initial conditions."
-    :"Higher is better.")+inote(!!eraY)+bnote+((split&&split.note)||"");
+    // Spread is neither better low nor high: it should match the ensemble-mean RMSE.
+    :k==="ensemble_variance"?"A calibrated ensemble's spread matches its ensemble-mean RMSE. "+weighting+", averaged over initial conditions."
+    :k==="bias"?"Mean forecast minus truth; 0 is unbiased. "+weighting+", averaged over initial conditions."
+    :LOWER.includes(k)?"Lower is better. "+weighting+", averaged over initial conditions."
+    :"Higher is better.")+inote()+bnote+((split&&split.note)||"");
   if(split&&split.y===undefined){
     legend(null);
     mk(svg,"text",{x:450,y:155,class:"al","text-anchor":"middle"})
@@ -394,26 +431,25 @@ function drawCurve(){
   // per baseline.
   const dashes=["6 5","2 5"];
   const extras=activeBaselines().map(b=>{
-    const mB=BCACHE[b].metrics[k]||
-      (k==="ensemble_mean_mse"?BCACHE[b].metrics.rmse:null);
-    const y=mB&&mB.values[v]?alignLeads(BCACHE[b].lead_hours,mB.values[v]):null;
+    const bd=BCACHE[bkey(b)];
+    const mB=bd.metrics[k]||(k==="ensemble_mean_mse"?bd.metrics.rmse:null);
+    const y=mB&&mB.values[v]?alignLeads(bd.lead_hours,mB.values[v]):null;
     return {y,label:BASELINES[b],color:"--muted",
             dash:dashes[Object.keys(BASELINES).indexOf(b)%dashes.length]};
   }).filter(s=>s.y);
   // Colour follows the initialization: the ERA5-initialised run is the
   // model's blue (--s1) on every view, another initialization's run takes
-  // the second series colour (--s2).  On such a view the ERA5 run joins it
-  // dashed in blue; the grey dashed references stay the whole-grid and
-  // baseline runs.
+  // the second series colour (--s2).  The grey dashed references are the
+  // whole-grid and baseline runs; a standalone view draws the baselines
+  // scored against its own truth, when they exist.
   const tag=S.init==="era5"?"":`, ${INITS[S.init]} IC`;
   const own=S.init==="era5"?LABEL:`${INITS[S.init]} IC`;
   const color=S.init==="era5"?"--s1":"--s2";
-  const era=eraY?[{y:eraY,label:split?`${split.label}, ERA5 IC`:"ERA5 IC",color:"--s1",dash:"5 5",top:true}]:[];
   const series=split
-    ?[{y:base,label:split.ref+tag,color:"--muted",dash:"5 5"},
-      {y:split.y||[],label:split.label+tag,color},...era,...extras]
-    :[{y:base,label:(extras.length||era.length)?own:"",color},...era,...extras];
-  legend((split||extras.length||era.length)?series:null);
+    ?[...(split.ref?[{y:base,label:split.ref+tag,color:"--muted",dash:"5 5"}]:[]),
+      {y:split.y||[],label:split.label+tag,color},...extras]
+    :[{y:base,label:extras.length?own:"",color},...extras];
+  legend((split||extras.length)?series:null);
   const all=series.flatMap(s=>s.y.filter(isFin));
   if(!all.length){mk(svg,"text",{x:450,y:155,class:"al","text-anchor":"middle"}).textContent="no data";return;}
   const W=900,H=330,L=64,R=24,T=14,B=44;
@@ -422,6 +458,7 @@ function drawCurve(){
   if(div){const l=Math.max(...all.map(q=>Math.abs(Math.log2(q||1))))*1.15||.4;
     lo=Math.pow(2,-l);hi=Math.pow(2,l);}
   else if(k==="acc"){lo=Math.min(0,Math.min(...all));hi=1.02;}
+  else if(k==="bias"){hi=Math.max(...all.map(Math.abs))*1.08||1;lo=-hi;}
   else{lo=0;hi=Math.max(...all)*1.08||1;}
   const px=d=>L+(W-L-R)*(d-days[0])/((days[days.length-1]-days[0])||1);
   const py=q=>T+(H-T-B)*(1-(q-lo)/((hi-lo)||1));
@@ -439,11 +476,9 @@ function drawCurve(){
   if(div){const Y=py(1);mk(svg,"line",{x1:L,x2:W-R,y1:Y,y2:Y,stroke:css("--muted"),
     "stroke-width":1,"stroke-dasharray":"4 4"});
     mk(svg,"text",{x:W-R,y:Y-6,class:"al","text-anchor":"end"}).textContent="calibrated (1.0)";}
-  // Draw order: the dashed ERA5 reference goes last so its dashes stay
-  // visible where it runs over another initialization's solid curve; the
-  // legend and tooltip keep the series order.
-  [...series.filter(s=>!s.top),...series.filter(s=>s.top)]
-    .forEach(s=>drawLine(svg,s.y,px,py,css(s.color),s.dash||null));
+  if(k==="bias"){const Y=py(0);mk(svg,"line",{x1:L,x2:W-R,y1:Y,y2:Y,stroke:css("--muted"),
+    "stroke-width":1,"stroke-dasharray":"4 4"});}
+  series.forEach(s=>drawLine(svg,s.y,px,py,css(s.color),s.dash||null));
   const hl=mk(svg,"line",{x1:L,x2:L,y1:T,y2:H-B,stroke:css("--muted"),"stroke-width":1,opacity:0});
   const dots=series.map(s=>mk(svg,"circle",{r:4.5,
     fill:css(s.color),
@@ -473,32 +508,41 @@ function drawCurve(){
 // Region, month, init hour and event are mutually exclusive splits: the
 // monthly breakdown is computed on the whole grid, so picking a month
 // snaps the region back to Global (and vice versa the month back to All).
+// The hour group on display (06Z+18Z), or "" for all hours or one hour.
+function hourGroup(){return hSel.value&&hSel.value.includes("+")?hSel.value:"";}
 function syncControls(){
   // One split at a time: region, month/season, init hour and event are
   // computed on independent axes, so combining them would need cross
-  // exports.  The baseline overlays stay available in every curve view:
-  // they are always whole-grid all-IC references (noted in the subtitle),
-  // so they never depend on the split.  The heatmap is a per-IC view of
-  // one model.
+  // exports.  The one cross export is a month inside an hour group, the
+  // 06Z+18Z view the HealDA- and IFS-initialized runs open on.  The
+  // baseline overlays stay available in every curve view: they are always
+  // whole-grid all-IC references (noted in the subtitle), so they never
+  // depend on the split.  The heatmap is a per-IC view of one model.
   const heat=vwSel.value==="heat";
   const monthOn=moSel.value&&moSel.value!=="all";
   const regionOn=rSel.value&&rSel.value!=="global";
   const hourOn=hSel.value&&hSel.value!=="all";
+  const groupOn=!!hourGroup();
   const eventOn=eSel.value&&eSel.value!=="none";
   rSel.disabled=heat||monthOn||hourOn||eventOn;
-  moSel.disabled=heat||regionOn||hourOn||eventOn;
-  hSel.disabled=heat||regionOn||monthOn||eventOn;
+  moSel.disabled=heat||regionOn||(hourOn&&!groupOn)||eventOn;
+  hSel.disabled=heat||regionOn||(monthOn&&!(D.hour_groups||[]).length)||eventOn;
   eSel.disabled=heat||regionOn||monthOn||hourOn;
   bSel.disabled=heat;
+  $("#bctl").hidden=!BASE_ON||!baselinesApply();
 }
+let BASE_ON=false;  // the Baseline selector is set up (a global model)
 function activeBaselines(){
-  if(vwSel.value==="heat"||!bSel.value||bSel.value==="none")return [];
+  if(vwSel.value==="heat"||!baselinesApply()||!bSel.value||bSel.value==="none")return [];
   const names=bSel.value==="both"?Object.keys(BASELINES):[bSel.value];
-  return names.filter(b=>b!==MODEL&&BCACHE[b]);
+  return names.filter(b=>b!==MODEL&&BCACHE[bkey(b)]
+    &&(!solo()||(BASE_INITS[S.init]||[]).includes(b)));
 }
 function onBaseline(){
   const want=(bSel.value==="both"?Object.keys(BASELINES).filter(b=>b!==MODEL):
-    (bSel.value&&bSel.value!=="none"?[bSel.value]:[]));
+    (bSel.value&&bSel.value!=="none"?[bSel.value]:[]))
+    .filter(b=>baselinesApply()&&(!solo()||(BASE_INITS[S.init]||[]).includes(b)))
+    .map(bkey);
   want.filter(b=>!(b in BCACHE)).forEach(b=>{
     BCACHE[b]=null;
     fetchJSON(`eval_scores_${b}.json`)
@@ -508,7 +552,7 @@ function onBaseline(){
         // has nothing to compare against. Hide the control, just as the
         // region selector stays hidden without regional splits.
         if(D&&!D.variables.some(v=>d.variables.includes(v))){
-          $("#bctl").hidden=true;bSel.value="none";delete BCACHE[b];
+          BASE_ON=false;$("#bctl").hidden=true;bSel.value="none";delete BCACHE[b];
           syncControls();draw();return;}
         BCACHE[b]=d;syncControls();draw();})
       .catch(()=>{delete BCACHE[b];syncControls();draw();});
@@ -519,6 +563,8 @@ function onBaseline(){
 // switch while one is pending must not file the document under the other
 // initialization, and only the state on display gets redrawn.
 function onHour(){
+  // A single init hour does not combine with a month; an hour group does.
+  if(hSel.value!=="all"&&!hourGroup())moSel.value="all";
   if(hSel.value!=="all"&&!S.HOURLY){
     const st=S;
     fetchJSON(`eval_scores_${DATA()}_hourly.json`)
@@ -546,7 +592,9 @@ function onView(){
       .catch(()=>{if(st===S){vwSel.value="curve";syncControls();draw();}});
     return;
   }
-  fillMetrics();fillVars();syncControls();draw();
+  fillMetrics();fillVars();
+  // Back on the curve, the split chosen meanwhile may still need its file.
+  if(vwSel.value==="heat"){syncControls();draw();}else loadSplit();
 }
 function fetchJSON(name){
   return fetch(name).then(r=>{
@@ -596,11 +644,14 @@ function setupControls(){
   $("#moctl").hidden=!D.has_monthly;
   if(D.has_monthly){
     moSel.appendChild(new Option("All months","all"));
-    // Season blocks first, then the individual months.
-    ["DJF","MAM","JJA","SON"]
+    // Season blocks first, then the individual months: those holding
+    // initial conditions, so a campaign of a few months lists only them.
+    const have=new Set((D.initial_conditions||[]).map(t=>+t.slice(5,7)));
+    const seasons={DJF:[12,1,2],MAM:[3,4,5],JJA:[6,7,8],SON:[9,10,11]};
+    Object.keys(seasons).filter(s=>!have.size||seasons[s].some(m=>have.has(m)))
       .forEach(s=>moSel.appendChild(new Option(s+" (season)",s)));
     ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
-      .forEach(m=>moSel.appendChild(new Option(m,m)));
+      .forEach((m,i)=>{if(!have.size||have.has(i+1))moSel.appendChild(new Option(m,m));});
     moSel.value="all";keep(moSel,mo0);
   }
   $("#hctl").hidden=!D.has_hourly;
@@ -608,8 +659,16 @@ function setupControls(){
     hSel.appendChild(new Option("All hours","all"));
     [...new Set(D.initial_conditions.map(t=>t.slice(11,13)+"Z"))].sort()
       .forEach(hh=>hSel.appendChild(new Option(hh,hh)));
-    hSel.value="all";keep(hSel,h0);
+    (D.hour_groups||[]).forEach(g=>hSel.appendChild(new Option(g.replace("+"," + "),g)));
+    hSel.value="all";
+    // A fresh initialization opens on its default hour unless another split
+    // is already chosen; within one initialization the choice stays.
+    const own=INIT_HOUR[S.init]||"all";
+    const other=rSel.value&&rSel.value!=="global"
+      ||moSel.value&&moSel.value!=="all"&&!own.includes("+")||e0&&e0!=="none";
+    keep(hSel,HOUR_DEFAULT&&!other?own:h0);
   }
+  HOUR_DEFAULT=false;
   $("#ectl").hidden=!(D.has_events&&D.events);
   if(!$("#ectl").hidden){
     eSel.appendChild(new Option("None","none"));
@@ -623,30 +682,63 @@ function setupControls(){
 // After a document is in place: rebuild the controls, then (re)fetch the
 // split or heat map the current selection needs for this initialization.
 function afterLoad(){
-  setupControls();fillMetrics();fillVars();
+  setupControls();fillTruths();fillMetrics();fillVars();
+  if(BASE_ON)onBaseline();
   if(vwSel.value==="heat"&&!S.HEAT){onView();return;}
+  loadSplit();
+}
+// Fetch the selected split's file when it is not loaded yet, then draw.
+function loadSplit(){
   if(rSel.value&&rSel.value!=="global"){onRegion();return;}
   if(moSel.value&&moSel.value!=="all"){onMonth();return;}
   if(hSel.value&&hSel.value!=="all"){onHour();return;}
   if(eSel.value&&eSel.value!=="none"){onEvent();return;}
   syncControls();draw();
 }
+// Fetch the current initialization's document.  A failure shows only while
+// that initialization is still on screen, and names the file it requested.
 function loadModel(){
-  const st=S;
-  return fetchJSON(`eval_scores_${DATA()}.json`).then(d=>{
+  const st=S,file=`eval_scores_${DATA()}.json`;
+  return fetchJSON(file).then(d=>{
     st.D=d;st.days=d.lead_hours.map(h=>h/24);
-    if(st===S){D=st.D;days=st.days;afterLoad();}});
+    if(st===S){D=st.D;days=st.days;afterLoad();}
+  }).catch(e=>{
+    if(st===S){$("#t").textContent=`failed to load ${file}`;$("#s").textContent=String(e);}
+    throw e;});
+}
+function showState(init,truth){
+  const k=skey(init,truth);
+  // A new initialization opens on its default Init hour (INIT_HOUR).
+  if(init!==S.init)HOUR_DEFAULT=true;
+  S=STATES[k]||(STATES[k]=newState(init,truth));
+  D=S.D;days=S.days;fillInits();fillTruths();syncControls();
+  if(D){afterLoad();return;}
+  $("#c").innerHTML="";legend(null);
+  $("#t").textContent=`loading ${initLabel(init)} scores`
+    +(truth?` against ${TRUTHS[truth].toLowerCase()}`:"")+"…";
+  $("#s").textContent="";
+  loadModel().catch(e=>console.error(e));
 }
 function onInit(init){
   if(init===S.init)return;
-  S=STATES[init]||(STATES[init]=newState(init));
-  D=S.D;days=S.days;iSel.value=init;
-  if(D){afterLoad();return;}
-  $("#c").innerHTML="";legend(null);
-  $("#t").textContent=`loading ${init==="era5"?"ERA5":INITS[init]} scores…`;$("#s").textContent="";
-  loadModel().catch(e=>{
-    $("#t").textContent=`failed to load eval_scores_${DATA()}.json`;
-    $("#s").textContent=String(e);});
+  // The truth on display stays when the other initialization has it.
+  showState(init,S.truth&&(TRUTH_OF[init]||[]).includes(S.truth)?S.truth:"");
+}
+function onTruth(truth){if(truth!==S.truth)showState(S.init,truth);}
+// The Verification selector lists the run's own analysis and every other
+// truth its initialization was scored against; it hides with one truth.
+function ownTruth(init){
+  const st=STATES[init],src=st&&st.D&&st.D.verification_source;
+  const label=src?baseInitLabel(src):SOLO.includes(init)?INITS[init]:"ERA5";
+  return label==="ERA5"?"ERA5":`${label} analyses`;
+}
+function fillTruths(){
+  const ks=["",...(TRUTH_OF[S.init]||[])];
+  tSel.innerHTML="";
+  ks.forEach(k=>tSel.appendChild(new Option(k?TRUTHS[k]:ownTruth(S.init),k)));
+  tSel.value=S.truth;
+  $("#tctl").hidden=!Object.keys(TRUTH_OF).length;
+  tSel.disabled=ks.length<2;
 }
 // The base run's initial-condition source as the selector names it: any
 // ERA5 variant reads "ERA5", any other source (HRRR for StormCast) its name.
@@ -655,20 +747,36 @@ function baseInitLabel(src){
   return !s||/ERA5|^ARCO$/.test(s)?"ERA5":s.replace(/_/g," ");
 }
 // Every scorecard names its initialization; only models with alternative
-// initializations offer a choice.
+// initializations offer a choice.  The Initialization selector lists every
+// run, whatever its year, and the Year selector follows the run on display.
+// Picking a year shows the run last on display in it, or else its first run.
+let BASE_LABEL="ERA5";  // the base run's initial-condition source, once loaded
+function initLabel(k){return k==="era5"?BASE_LABEL:INITS[k];}
+const LAST_IN_YEAR={};  // year -> the initialization last on display in it
+function fillInits(){
+  iSel.innerHTML="";
+  INIT_KEYS.forEach(k=>iSel.appendChild(new Option(initLabel(k),k)));
+  iSel.value=S.init;ySel.value=yearOf(S.init);LAST_IN_YEAR[yearOf(S.init)]=S.init;
+}
+const YEAR_LIST=[...new Set(INIT_KEYS.map(yearOf))].sort();
+YEAR_LIST.forEach(y=>ySel.appendChild(new Option(y,y)));
+$("#yctl").hidden=YEAR_LIST.length<2;
 $("#ictl").hidden=false;
-INIT_KEYS.forEach(k=>iSel.appendChild(new Option(k==="era5"?"ERA5":INITS[k],k)));
-iSel.value=S.init;
-if(INIT_KEYS.length>1)iSel.addEventListener("change",()=>onInit(iSel.value));
+fillInits();fillTruths();
+iSel.addEventListener("change",()=>onInit(iSel.value));
+tSel.addEventListener("change",()=>onTruth(tSel.value));
+ySel.addEventListener("change",()=>{
+  const y=ySel.value,k=LAST_IN_YEAR[y]||INIT_KEYS.find(k=>yearOf(k)===y);
+  if(k)onInit(k);});
 // The export is plain minified JSON.
 loadModel()
   .then(()=>{
-    iSel.options[0].text=baseInitLabel(D.ic_source);
+    BASE_LABEL=baseInitLabel(STATES.era5.D.ic_source);fillInits();
     // The baselines are whole-grid ERA5 reference runs, so they only apply
     // to global models; a limited-area model has no comparable reference.
     const bnames=DOMAIN==="Global"?Object.keys(BASELINES).filter(b=>b!==MODEL):[];
     if(bnames.length){
-      $("#bctl").hidden=false;
+      BASE_ON=true;$("#bctl").hidden=!baselinesApply();
       bSel.appendChild(new Option("None","none"));
       bnames.forEach(b=>bSel.appendChild(new Option(BASELINES[b],b)));
       if(bnames.length>1)bSel.appendChild(new Option("Both","both"));
@@ -677,6 +785,5 @@ loadModel()
       bSel.value=bnames.includes("climatology")?"climatology":bnames[0];
       onBaseline();
     }})
-  .catch(e=>{$("#t").textContent=`failed to load eval_scores_${DATA()}.json`;
-    $("#s").textContent=String(e);});
+  .catch(e=>console.error(e));
 </script></body></html>

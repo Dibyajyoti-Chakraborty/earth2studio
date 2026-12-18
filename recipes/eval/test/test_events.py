@@ -809,3 +809,47 @@ class TestExportObservations:
             [0.5] * 4
         )
         assert "bias" in doc["metrics"]
+
+
+class TestExportMonthsByHourGroup:
+    TIMES = np.array(
+        [
+            "2025-01-01T00:00",
+            "2025-01-08T06:00",
+            "2025-01-15T12:00",
+            "2025-01-22T18:00",
+            "2025-02-01T00:00",
+            "2025-02-08T06:00",
+        ],
+        dtype="datetime64[ns]",
+    )
+
+    def test_monthly_carries_months_inside_each_hour_group(self, export_mod, tmp_path):
+        run = tmp_path / "toy_2025_scorecard"
+        # Per-IC CRPS is the IC's index + 1, constant over lead time.
+        crps = (np.arange(len(self.TIMES), dtype=float) + 1.0)[:, None] * np.ones(
+            (1, len(LEADS))
+        )
+        ds = xr.Dataset(
+            {"crps__t2m": (("time", "lead_time"), crps)},
+            coords={"time": self.TIMES, "lead_time": LEADS},
+        )
+        run.mkdir(parents=True)
+        ds.to_zarr(run / "scores.zarr", mode="w", consolidated=True)
+        _, splits = export_mod.export("toy", run)
+        monthly = splits["monthly"]
+        assert monthly["metrics_by_month"]["Jan"]["crps"]["values"]["t2m"] == (
+            pytest.approx([2.5] * 4)
+        )
+        groups = monthly["metrics_by_hour_month"]
+        assert list(groups) == ["06Z+18Z"]
+        # January's 06 and 18 UTC ICs are the 2nd and 4th; February's the 6th.
+        assert groups["06Z+18Z"]["Jan"]["crps"]["values"]["t2m"] == pytest.approx(
+            [3.0] * 4
+        )
+        assert groups["06Z+18Z"]["Feb"]["crps"]["values"]["t2m"] == pytest.approx(
+            [6.0] * 4
+        )
+        assert groups["06Z+18Z"]["DJF"]["crps"]["values"]["t2m"] == pytest.approx(
+            [4.0] * 4
+        )

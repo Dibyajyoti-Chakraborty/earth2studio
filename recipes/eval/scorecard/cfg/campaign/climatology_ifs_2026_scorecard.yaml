@@ -1,0 +1,175 @@
+# @package _global_
+# SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ---------------------------------------------------------------------------
+# Climatology baseline — 14-day scorecard, IFS analyses, autumn 2026, online.
+#
+# The forecast at every lead time is the ERA5 hourly climatology
+# (1990-2017) at the valid time, on the 17 initial conditions of the
+# IFS-initialized campaigns (every 54 hours from 2026-10-20 12 UTC). The
+# truth is the IFS analyses of ECMWF open data, so the docs plot draws it
+# beside those campaigns. The variables are those of
+# climatology_2025_scorecard; the climatology streams from WeatherBench 2.
+# ---------------------------------------------------------------------------
+defaults:
+# Regional splits (bands, headline boxes, continents) — one shared choice for every
+# scorecard campaign, defined in cfg/regions/standard.yaml.
+- /regions/standard
+- override /model: null   # self-contained: the model is defined right here
+model:
+    architecture: scorecard.utils.baselines.ClimatologyForecast
+    load_args:
+        variables: ${output.variables}
+project: climatology
+run_id: ifs_2026_scorecard
+# Every 54 hours from 2026-10-20 12 UTC (see header).
+start_times:
+    - "2026-10-20 12:00:00"
+    - "2026-10-22 18:00:00"
+    - "2026-10-25 00:00:00"
+    - "2026-10-27 06:00:00"
+    - "2026-10-29 12:00:00"
+    - "2026-10-31 18:00:00"
+    - "2026-11-03 00:00:00"
+    - "2026-11-05 06:00:00"
+    - "2026-11-07 12:00:00"
+    - "2026-11-09 18:00:00"
+    - "2026-11-12 00:00:00"
+    - "2026-11-14 06:00:00"
+    - "2026-11-16 12:00:00"
+    - "2026-11-18 18:00:00"
+    - "2026-11-21 00:00:00"
+    - "2026-11-23 06:00:00"
+    - "2026-11-25 12:00:00"
+
+nsteps: 56
+ensemble_size: 1
+resume: true
+perturbation: null
+# Initial conditions and truth: the six-hourly IFS HRES analyses of ECMWF
+# open data, read live like the IFS-initialized model campaigns, so nothing
+# is predownloaded.
+require_predownload: false
+ic_source:
+    _target_: earth2studio.data.IFS
+    source: google    # the AWS mirror throttles bulk reads (SlowDown)
+    cache: false
+    verbose: false
+verification_source:
+    _target_: earth2studio.data.IFS
+    source: google
+    cache: false
+    verbose: false
+output:
+    path: ${oc.env:SCORECARD_OUT,/code/earth2studio_eval/recipes/eval/scorecard/models/climatology/outputs}/${project}_${run_id}
+    # Online scoring: never write the raw forecast store; stats.zarr is
+    # the artifact.
+    retain: none
+    thread_writers: 4
+    chunks:
+        time: 1
+        lead_time: 1
+    variables:
+        - u10m
+        - v10m
+        - t2m
+        - msl
+        - tcwv
+        - u50
+        - u100
+        - u150
+        - u200
+        - u250
+        - u300
+        - u400
+        - u500
+        - u600
+        - u700
+        - u850
+        - u925
+        - u1000
+        - v50
+        - v100
+        - v150
+        - v200
+        - v250
+        - v300
+        - v400
+        - v500
+        - v600
+        - v700
+        - v850
+        - v925
+        - v1000
+        - z50
+        - z100
+        - z150
+        - z200
+        - z250
+        - z300
+        - z400
+        - z500
+        - z600
+        - z700
+        - z850
+        - z925
+        - z1000
+        - t50
+        - t100
+        - t150
+        - t200
+        - t250
+        - t300
+        - t400
+        - t500
+        - t600
+        - t700
+        - t850
+        - t925
+        - t1000
+        - q50
+        - q100
+        - q150
+        - q200
+        - q250
+        - q300
+        - q400
+        - q500
+        - q600
+        - q700
+        - q850
+        - q925
+        - q1000
+scoring:
+    mode: online
+    variables: ${output.variables}
+    lat_weights: true
+    # Deterministic baseline: the online path derives mse/rmse, bias and
+    # corr from the accumulated sums, plus the opt-ins below.
+    online:
+        mae: true
+        lsd: true
+    resume: true
+predownload:
+    verification:
+        enabled: false   # bring-your-own above
+# The climatology is the baseline's forcing slot: the forecast runner fetches
+# it at every step's valid time from this source, read live like the truth.
+runner: forecast
+forcing_sources:
+    - _target_: earth2studio.data.WB2Climatology
+      cache: false
+      verbose: false

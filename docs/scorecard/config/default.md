@@ -36,7 +36,8 @@ baselines:
 #         docs/scorecard/methodology.md holds the details. A plain string is
 #         the label alone.
 #         `standalone: true` marks a campaign scored against its own truth,
-#         so the plot draws no baselines beside it.
+#         so the plot draws beside it only the baselines exported for it
+#         (eval_scores_<baseline>_<key>.json).
 #         `default_hour` is the Init hour split the plot opens on for that
 #         initialization, such as 06Z+18Z (an hour group of
 #         recipes/eval/scorecard/export_scores.py).
